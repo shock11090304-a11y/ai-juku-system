@@ -59176,7 +59176,8 @@ WINTER_ITEMS = {
     "h3-m": {"name": "共通テスト数学ⅠA 直前演習", "price": 2500, "deadline": _WINTER_DL_KYOTSU, "delivery": "2026-12-12"},
     "h3-b": {"name": "私大英語 文法・語法の頻出総点検", "price": 2500, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-12"},
     "pack-h1": {"name": "高1パック（英語・数学 2講座10本）", "price": 4800, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-19"},
-    "pack-h2": {"name": "高2パック（英語・数学 2講座10本）", "price": 4800, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-19"},
+    # 2026-11-29 塾長「高2パックに入れて」：英文法5本（仮定法・分詞構文・関係詞の応用・接続詞と名詞構文・強調倒置）を足して3講座15本。値段は 4,800 のまま
+    "pack-h2": {"name": "高2パック（英語・数学 3講座15本）", "price": 4800, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-19"},
     "pack-c3": {"name": "中3パック（英数国理社 5教科25本）", "price": 9800, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-19"},
     # 中2パック (2026-11-14 塾長「中2から作る」→ 英数各10本。2026-11-20 の値下げで ¥4,800)。申込ページは winter-chugaku.html
     "pack-c2": {"name": "中2パック（英語・数学 2講座20本）", "price": 4800, "deadline": _WINTER_DL_LATE, "delivery": "2026-12-19"},
