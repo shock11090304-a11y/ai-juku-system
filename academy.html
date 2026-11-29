@@ -439,6 +439,19 @@
   .winter-grid .btn{align-self:flex-start}
   .winter-card .w-note{font-size:.8rem;color:var(--ink-soft);margin-top:.9rem;line-height:1.7}
   @media(max-width:520px){.winter-card{padding:1.3rem 1.1rem}.winter-grid .btn{width:100%;text-align:center}}
+  /* 英検の動画講座・大学別 過去問 解説動画 (2026-11-29・冬期講習とは別の区画。料金の正はサーバ: EP2/EP1・KT_PRODUCTS) */
+  .sales-col{scroll-margin-top:170px}
+  .sales-col ul{align-content:start}
+  @media(max-width:520px){.sales-col .btn{width:100%;justify-content:center;padding-left:1em;padding-right:1em;letter-spacing:.06em}}
+  @media(max-width:400px){.winter-grid > .sales-col{padding:1.1rem .9rem}.sales-col .btn{font-size:.8rem;padding-left:.6em;padding-right:.6em;letter-spacing:.03em;white-space:normal;line-height:1.4}}
+  .sales-col .s-lv{font-size:.72rem;letter-spacing:.16em;color:var(--gold-ink);font-weight:800}
+  .sales-col h3{margin-top:-.2rem}
+  .sales-col .s-for{font-size:.86rem;color:var(--ink-soft);line-height:1.65}
+  .s-price{border-top:1px solid var(--line);padding-top:.65rem;display:grid;gap:.45rem}
+  .s-price > div{display:flex;justify-content:space-between;align-items:baseline;gap:1rem}
+  .s-price dt{font-size:.88rem;color:var(--navy);font-weight:700;line-height:1.5}
+  .s-price dt small{display:block;font-size:.74rem;color:var(--ink-soft);font-weight:400}
+  .s-price dd{font-size:1.15rem;font-weight:800;color:var(--navy);white-space:nowrap}
 
   /* ===== 最終CTA ===== */
   .final{background:linear-gradient(160deg,var(--navy),#0a1830 60%,#0e2246);color:#fff;text-align:center;padding:88px 0}
@@ -1127,8 +1140,8 @@
     <a href="#courses">コース</a>
     <a href="#pricing">料金</a>
     <a href="#winter">冬期講習</a>
-    <a href="#eiken-p2">英検準2級講座</a>
-    <a href="#eiken-p1">英検準1級講座</a>
+    <a href="#eiken">英検講座</a>
+    <a href="#kakomon">過去問動画</a>
     <a href="materials.html">PDF教材</a>
     <a href="taiken.html" class="btn btn-gold">体験授業</a>
     <details class="m-menu">
@@ -1149,6 +1162,7 @@
         <a href="#winter">冬期講習2026（動画）</a>
         <a href="#eiken-p2">英検準2級 ステップアップ講座（動画）</a>
         <a href="#eiken-p1">英検準1級 4か月ステップアップ講座（動画）</a>
+        <a href="#kakomon">大学別 過去問 解説動画（国公立大学・共通テスト）</a>
         <a href="materials.html">PDF教材（オンライン販売）</a>
         <a href="taiken.html">体験授業（¥1,500）</a>
         <a href="https://graceful-eclair-56bdac.netlify.app/">入塾申込</a>
@@ -1245,64 +1259,90 @@
   </div>
 </section>
 
-<!-- ===== 英検準2級 ステップアップ講座（動画） (2026-11-24 掲載) ===== -->
-<section class="winter" id="eiken-p2">
+<!-- ===== 英検の動画講座（準2級・準1級を並べて案内） (2026-11-24・11-26 掲載 → 11-29 1つの区画にまとめた) ===== -->
+<section class="winter sales" id="eiken">
   <div class="wrap">
     <div class="winter-card reveal">
-      <div class="w-k">EIKEN GRADE PRE-2 ｜ STEP-UP VIDEO COURSE</div>
-      <h2>英検準2級 ステップアップ講座（動画）</h2>
-      <p class="w-lede">英検3級に合格した中学3年生〜高校1年生が、準2級の一次試験と二次試験（面接）に向けて、単語・熟語から長文、作文、リスニング、面接までを1週ずつ積み上げる動画の講座です。ライブ授業はなく、好きな時間に何度でも見られます。視聴はお支払いの日から5か月。入塾金はなく、この講座だけのお申し込みができます。</p>
+      <div class="w-k">EIKEN VIDEO COURSES ｜ GRADE PRE-2 ・ GRADE PRE-1</div>
+      <h2>英検の動画講座（準2級・準1級）</h2>
+      <p class="w-lede">英検の級ごとに、単語から長文・作文・リスニングまでを1週ずつ積み上げる動画の講座です。ライブ授業はなく、好きな時間に何度でも見られます。どちらも視聴はお支払いの日から5か月で、授業動画とテキストはお支払い後すぐ最初からすべて見られます。入塾金はなく、講座だけのお申し込みができます。</p>
       <div class="winter-grid">
-        <div>
-          <h3>通常コース　19,800円</h3>
+        <div id="eiken-p2" class="sales-col">
+          <p class="s-lv">GRADE PRE-2</p>
+          <h3>英検準2級 ステップアップ講座</h3>
+          <p class="s-for">英検3級に合格した中学3年生〜高校1年生向け。単語・熟語から長文、作文、リスニング、二次試験（面接）まで。</p>
           <ul>
             <li>授業動画 81本・約25時間（17週＋長文の追加演習：講義→演習→解説の順に1週ずつ）</li>
             <li>テキスト PDF 3冊（本冊・解答解説・単語帳）とリスニングの放送音声</li>
             <li>2周目の週と本番形式3回分まで。3か月で受ける人は2周目を飛ばして進められます</li>
           </ul>
+          <dl class="s-price">
+            <div><dt>通常コース</dt><dd>19,800円</dd></div>
+            <div><dt>質問つきコース<small>作文の添削4回（Eメール2回・意見2回）・公式LINEで質問</small></dt><dd>29,800円</dd></div>
+          </dl>
+          <a href="https://graceful-eclair-56bdac.netlify.app/eiken-p2.html" class="btn btn-gold">英検準2級講座の申込書を開く</a>
         </div>
-        <div>
-          <h3>質問つきコース　29,800円</h3>
+        <div id="eiken-p1" class="sales-col">
+          <p class="s-lv">GRADE PRE-1</p>
+          <h3>英検準1級 4か月ステップアップ講座</h3>
+          <p class="s-for">英検2級に合格した高校生・大学受験生向け。語彙・句動詞から長文、要約、意見論述、リスニングまで。最後の3週で本番形式を3回解きます。</p>
           <ul>
-            <li>通常コースの内容すべて</li>
-            <li>作文の添削4回（Eメール2回・意見2回）。公式 LINE で答案を送ると3営業日以内に返します</li>
-            <li>公式 LINE で質問（視聴期間中・2営業日以内に返信）</li>
+            <li>授業動画 72本・約27時間（16週：講義→演習→解説の順に1週ずつ）</li>
+            <li>テキスト PDF 全16週分（週ごとに本冊・解答解説・単語帳）</li>
+            <li>本番形式3回分（読解・作文・リスニングの解説つき）。二次試験の面接は扱いません</li>
           </ul>
+          <dl class="s-price">
+            <div><dt>通常コース</dt><dd>29,800円</dd></div>
+            <div><dt>質問つきコース<small>作文の添削8回（要約4回・意見論述4回）・公式LINEで質問</small></dt><dd>39,800円</dd></div>
+          </dl>
+          <a href="https://graceful-eclair-56bdac.netlify.app/eiken-p1.html" class="btn btn-gold">英検準1級講座の申込書を開く</a>
         </div>
       </div>
-      <p style="margin-top:1rem"><a href="https://graceful-eclair-56bdac.netlify.app/eiken-p2.html" class="btn btn-gold">英検準2級講座の申込書を開く</a></p>
-      <p class="w-note">料金は税込・カードで一括払いです。英検の検定料は含みません。授業動画・テキスト・放送音声は、お支払い後すぐ最初からすべて見られます。講義の声は AI の合成音声です。中身の一覧とサンプル動画は申込書でご覧ください。</p>
+      <p class="w-note">料金は税込・カードで一括払いです。英検の検定料は含みません。質問つきコースの添削は、公式 LINE で答案を送ると3営業日以内に、質問は視聴期間中・2営業日以内に返します。講義の声は AI の合成音声です。中身の一覧とサンプル動画は、それぞれの申込書でご覧ください。</p>
     </div>
   </div>
 </section>
 
-<!-- ===== 英検準1級 4か月ステップアップ講座（動画） (2026-11-26 掲載) ===== -->
-<section class="winter" id="eiken-p1">
+<!-- ===== 大学別 過去問 解説動画（国公立大学・共通テスト） (2026-11-29 掲載・料金の正はサーバの KT_PRODUCTS) ===== -->
+<section class="winter sales" id="kakomon">
   <div class="wrap">
     <div class="winter-card reveal">
-      <div class="w-k">EIKEN GRADE PRE-1 ｜ 4-MONTH STEP-UP VIDEO COURSE</div>
-      <h2>英検準1級 4か月ステップアップ講座（動画）</h2>
-      <p class="w-lede">英検2級に合格した高校生・大学受験生が、準1級の一次試験に向けて、語彙・句動詞から長文、要約、意見論述、リスニングまでを1週ずつ積み上げ、最後の3週で本番形式を3回解く動画の講座です。ライブ授業はなく、好きな時間に何度でも見られます。視聴はお支払いの日から5か月。入塾金はなく、この講座だけのお申し込みができます。</p>
+      <div class="w-k">PAST EXAM VIDEO LESSONS ｜ NATIONAL UNIVERSITIES ・ COMMON TEST</div>
+      <h2>大学別 過去問 解説動画</h2>
+      <p class="w-lede">元大手予備校講師のオンライン塾が、本番の入試問題を画面に出して1問ずつ解説する動画です。志望校の二次試験と共通テストを、解いてから見る・止めて戻す・苦手な問だけ見直す、が自由にできます。ライブ授業はなく、視聴は 2028年3月31日まで。入塾金はなく、講座だけのお申し込みができます。</p>
       <div class="winter-grid">
-        <div>
-          <h3>通常コース　29,800円</h3>
+        <div id="kakomon-kokkoritsu" class="sales-col">
+          <p class="s-lv">NATIONAL UNIVERSITIES</p>
+          <h3>国公立大学 二次試験の過去問</h3>
+          <p class="s-for">東大・京大・阪大・九大・東北大・名大の前期日程。大問1つを1本で、最初の一手から答案に書くべき論証・記述まで解説します。</p>
           <ul>
-            <li>授業動画 72本・約27時間（16週：講義→演習→解説の順に1週ずつ）</li>
-            <li>テキスト PDF 全16週分（週ごとに本冊・解答解説・単語帳）</li>
-            <li>本番形式3回分（読解・作文・リスニングの解説つき）</li>
+            <li>3年セット（2024〜2026年度）：東大の数学（理科）、京大・阪大・九大・東北大・名大の数学（理系）、京大・阪大・東北大の数学（文系）</li>
+            <li>2026年度の1年分：京大の物理・化学・日本史・世界史・英語</li>
+            <li>問題冊子・解答用紙の PDF つき（英語は問題のみ）。動画は順次公開中で、公開した回から見られます</li>
           </ul>
+          <dl class="s-price">
+            <div><dt>3年セット<small>1大学・1科目</small></dt><dd>4,800円</dd></div>
+            <div><dt>1年分<small>3年分がそろっていない大学・科目</small></dt><dd>1,980円</dd></div>
+          </dl>
+          <a href="https://graceful-eclair-56bdac.netlify.app/kokkoritsu.html" class="btn btn-gold">国公立大学の申込書を開く</a>
         </div>
-        <div>
-          <h3>質問つきコース　39,800円</h3>
+        <div id="kakomon-kyotsu" class="sales-col">
+          <p class="s-lv">COMMON TEST</p>
+          <h3>共通テスト 本試験の過去問</h3>
+          <p class="s-for">国語（現代文・古文・漢文）と英語リーディング。正解の根拠になる本文の場所と、ほかの選択肢が違う理由まで解説します。英語は全文和訳と文の構造つき。</p>
           <ul>
-            <li>通常コースの内容すべて</li>
-            <li>作文の添削8回（要約4回・意見論述4回）。公式 LINE で答案を送ると3営業日以内に返します</li>
-            <li>公式 LINE で質問（視聴期間中・2営業日以内に返信）</li>
+            <li>1年分は 2026年度・2025年度（12月5日（土）から配信の予定）</li>
+            <li>直前セットは 2026〜2021年度の6年分（2024〜2021年度は12月26日（土）から配信の予定）</li>
+            <li>問題の本文・設問は動画の画面に出します（問題冊子のお渡しはありません）</li>
           </ul>
+          <dl class="s-price">
+            <div><dt>1年分<small>科目ごと</small></dt><dd>1,980円</dd></div>
+            <div><dt>直前セット<small>6年分・科目ごと</small></dt><dd>8,800円</dd></div>
+          </dl>
+          <a href="https://graceful-eclair-56bdac.netlify.app/kakomon.html" class="btn btn-gold">共通テストの申込書を開く</a>
         </div>
       </div>
-      <p style="margin-top:1rem"><a href="https://graceful-eclair-56bdac.netlify.app/eiken-p1.html" class="btn btn-gold">英検準1級講座の申込書を開く</a></p>
-      <p class="w-note">料金は税込・カードで一括払いです。英検の検定料は含みません。授業動画（72本）とテキスト PDF 全16週分は、お支払い後すぐ最初からすべて見られます。講義の声は AI の合成音声です。二次試験の面接は扱いません。中身の一覧とサンプル動画（第14週の講義）は申込書でご覧ください。</p>
+      <p class="w-note">料金は税込・カードで一括払いです。大学・科目・年度ごとの動画の本数と中身は、それぞれの申込書でご覧ください。どれを買うか迷ったら、<a href="https://lin.ee/ZHlrRjh" target="_blank" rel="noopener" style="text-decoration:underline">公式LINE</a>で相談だけでもどうぞ。</p>
     </div>
   </div>
 </section>
