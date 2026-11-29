@@ -107,33 +107,33 @@ def main():
     KC = {k: v for k, v in mod.KT_COURSES.items() if k.startswith("kk-")}
     sets = [k for k in KP if k.endswith("-set3")]
     singles = [k for k in KP if not k.endswith("-set3") and KP[k].get("on_sale", True)]
-    check("A1. 3 年セットは理系数学の 5 組 (東大・京大・阪大・九大・東北大)・各 4,800 円・中身は 2026〜2024",
-          sets == ["kk-todai-suri-set3", "kk-kyodai-suri-set3", "kk-handai-suri-set3", "kk-kyudai-suri-set3", "kk-tohoku-suri-set3"]
+    check("A1. 3 年セットは数学の 9 組 (理系 東大・京大・阪大・九大・東北大・名大／文系 京大・阪大・東北大)・各 4,800 円・中身は 2026〜2024",
+          sets == ["kk-todai-suri-set3", "kk-kyodai-suri-set3", "kk-handai-suri-set3", "kk-kyudai-suri-set3", "kk-tohoku-suri-set3",
+                   "kk-meidai-suri-set3", "kk-kyodai-subun-set3", "kk-handai-subun-set3", "kk-tohoku-subun-set3"]
           and all(KP[k]["price"] == 4800 and KP[k]["keys"] == [k[:-5] + f"-{y}" for y in (2026, 2025, 2024)] for k in sets), sets)
-    check("A2. 1 年分は 2026 年度だけの 8 組 (国語は確認待ちで売らない)・各 1,980 円",
-          singles == ["kk-meidai-suri-2026", "kk-kyodai-subun-2026", "kk-handai-subun-2026", "kk-tohoku-subun-2026",
-                      "kk-kyodai-butsuri-2026", "kk-kyodai-kagaku-2026", "kk-kyodai-nihonshi-2026", "kk-kyodai-sekaishi-2026"]
+    check("A2. 1 年分は 2026 年度だけの 5 組 (京大 物理・化学・日本史・世界史・英語 。国語は確認待ちで売らない)・各 1,980 円",
+          singles == ["kk-kyodai-butsuri-2026", "kk-kyodai-kagaku-2026", "kk-kyodai-nihonshi-2026", "kk-kyodai-sekaishi-2026", "kk-kyodai-eigo-2026"]
           and all(KP[k]["price"] == 1980 for k in singles), singles)
     check("A3. 3 年セットの組は 1 年分をバラで売らない (表には on_sale=False で残す・入口では unknown)",
           KP["kk-kyodai-suri-2026"].get("on_sale") is False and KP["kk-todai-suri-2024"].get("on_sale") is False
           and mod._kt_plan(["kk-kyodai-suri-2026"], family="kk")["unknown"] == ["kk-kyodai-suri-2026"])
     check("A4. 国語は講座 (動画の登録先) はあるが売らない (on_sale=False)", "kk-kyodai-kokugo-2026" in KC
           and KP["kk-kyodai-kokugo-2026"].get("on_sale") is False and mod._kt_plan(["kk-kyodai-kokugo-2026"], family="kk")["unknown"])
-    check("A5. 講座 24 (理系数学 5 組×3 年 15＋2026 年度だけの 9 組 9)・配信日なし・名前", len(KC) == 15 + 9 and all(v["delivery"] is None for v in KC.values())
+    check("A5. 講座 33 (数学 9 組×3 年 27＋2026 年度だけの 6 組 6)・配信日なし・名前", len(KC) == 27 + 6 and all(v["delivery"] is None for v in KC.values())
           and KC["kk-todai-suri-2025"]["name"] == "国公立大学 過去問 東京大学 数学（理科） 2025年度"
           and KC["kk-kyodai-subun-2026"]["name"] == "国公立大学 過去問 京都大学 数学（文系） 2026年度", len(KC))
     check("A6. 講座キーは共通テスト・冬期講習・月額講座と重ならない", not (set(KC) & set(mod.COURSE_KEYS)) and not any(mod._winter_is_video_key(k) for k in KC)
           and not any(k.startswith("kt-") for k in KC))
-    pl = mod._kt_plan(["kk-kyodai-suri-set3", "kk-kyodai-subun-2026", "kk-kyodai-suri-set3"], family="kk")
-    check("A7. 重複は 1 つ・合計 6,780 円・講座 4", pl["parts"] == ["kk-kyodai-suri-set3", "kk-kyodai-subun-2026"] and pl["total"] == 6780
-          and pl["keys"] == ["kk-kyodai-suri-2026", "kk-kyodai-suri-2025", "kk-kyodai-suri-2024", "kk-kyodai-subun-2026"], pl)
+    pl = mod._kt_plan(["kk-kyodai-suri-set3", "kk-kyodai-butsuri-2026", "kk-kyodai-suri-set3"], family="kk")
+    check("A7. 重複は 1 つ・合計 6,780 円・講座 4", pl["parts"] == ["kk-kyodai-suri-set3", "kk-kyodai-butsuri-2026"] and pl["total"] == 6780
+          and pl["keys"] == ["kk-kyodai-suri-2026", "kk-kyodai-suri-2025", "kk-kyodai-suri-2024", "kk-kyodai-butsuri-2026"], pl)
     check("A8. 入口ごとに売るものを分ける (kk の入口で kt の商品・kt の入口で kk の商品は unknown)",
           mod._kt_plan(["kt-r-2026"], family="kk")["unknown"] == ["kt-r-2026"] and mod._kt_plan(["kk-handai-subun-2026"], family="kt")["unknown"] == ["kk-handai-subun-2026"])
     pp = mod._kt_priced_parts(["kk-kyodai-suri-set3"], {"kk-kyodai-suri-2026"})
     check("A9. 1 年分を持つ人の 3 年セットは 1,980 円を差し引き (2,820 円)", pp[0]["price"] == 2820 and "2026年度分を差し引き" in pp[0]["name"], pp)
     kkc = {k for k in KC if k.startswith("kk-")}
-    check("A13. 回の表 (KK_EPISODES) は国公立の講座と同じ 24 講座・118 回", set(mod.KK_EPISODES) == kkc and len(kkc) == 24
-          and sum(len(v) for v in mod.KK_EPISODES.values()) == 118, (len(kkc), sum(len(v) for v in mod.KK_EPISODES.values())))
+    check("A13. 回の表 (KK_EPISODES) は国公立の講座と同じ 33 講座・154 回", set(mod.KK_EPISODES) == kkc and len(kkc) == 33
+          and sum(len(v) for v in mod.KK_EPISODES.values()) == 154, (len(kkc), sum(len(v) for v in mod.KK_EPISODES.values())))
     src = read("server/main.py")
     check("A14. 受付の初日の既定は 2026-11-28 (塾長「今日から」)", 'KK_SALES_FROM = os.getenv("KK_SALES_FROM", "2026-11-28")' in src)
     pp2 = mod._kt_priced_parts(["kk-kyodai-suri-set3"], {"kk-kyodai-suri-2026", "kk-kyodai-suri-2025"})
@@ -157,16 +157,16 @@ def main():
     r0b = post({"items": "kk-kyodai-suri-set3", "email": "a@example.invalid"})
     check("B2. 受付の前日も閉じている", r0b.status_code == 503 and not fake.created, r0b.status_code)
     set_today("2026-12-02")
-    r = post({"items": ["kk-kyodai-suri-set3,kk-kyodai-subun-2026"], "email": " Buyer@Example.invalid ", "app_id": "KK-abc123"})
+    r = post({"items": ["kk-kyodai-suri-set3,kk-kyodai-butsuri-2026"], "email": " Buyer@Example.invalid ", "app_id": "KK-abc123"})
     kw = fake.created[-1] if fake.created else {}
     names = [li["price_data"]["product_data"]["name"] for li in kw.get("line_items", [])]
     amts = [li["price_data"]["unit_amount"] for li in kw.get("line_items", [])]
     meta = kw.get("metadata") or {}
     check("B3. 受付の日から 303 で Stripe へ・明細 4,800＋1,980・商品名は国公立", r.status_code == 303 and amts == [4800, 1980]
-          and names == ["国公立大学 過去問 解説動画 京都大学 数学（理系） 3年セット（2024〜2026年度）", "国公立大学 過去問 解説動画 京都大学 数学（文系） 2026年度（1年分）"],
+          and names == ["国公立大学 過去問 解説動画 京都大学 数学（理系） 3年セット（2024〜2026年度）", "国公立大学 過去問 解説動画 京都大学 物理 2026年度（1年分）"],
           (r.status_code, names, amts))
     check("B4. metadata は共通テストと同じタグ・page=kokkoritsu・戻り先は kokkoritsu のページ",
-          meta.get("system") == "juku-payment-kakomon" and meta.get("items") == "kk-kyodai-suri-set3,kk-kyodai-subun-2026" and meta.get("total") == "6780"
+          meta.get("system") == "juku-payment-kakomon" and meta.get("items") == "kk-kyodai-suri-set3,kk-kyodai-butsuri-2026" and meta.get("total") == "6780"
           and meta.get("page") == "kokkoritsu" and (kw.get("payment_intent_data") or {}).get("description") == "国公立大学 過去問 解説動画"
           and kw.get("success_url") == "https://site.example.invalid/kokkoritsu-thanks.html?session_id={CHECKOUT_SESSION_ID}"
           and kw.get("cancel_url") == "https://site.example.invalid/kokkoritsu.html?canceled=1" and kw.get("client_reference_id") == "kk-KK-abc123", kw)
@@ -192,17 +192,17 @@ def main():
         return client.post("/api/admin/course/videos", headers=ADMIN, json={"course_key": key, "title": title, "youtube_url": "https://youtu.be/" + yid,
                                                                            "publish_date": pub, "notify": notify})
     rv = [add("kk-kyodai-suri-2024", f"京大 理系 2024 第{i}問", f"AAAAAAAAA{i:02d}"[-11:]) for i in (1, 2)]
-    rv += [add("kk-kyodai-suri-2026", "京大 理系 2026 第1問", "BBBBBBBBB01"), add("kk-kyodai-subun-2026", "京大 文系 2026 第1問", "CCCCCCCCC01"),
+    rv += [add("kk-kyodai-suri-2026", "京大 理系 2026 第1問", "BBBBBBBBB01"), add("kk-kyodai-butsuri-2026", "京大 物理 2026 第1問", "CCCCCCCCC01"),
            add("kk-handai-subun-2026", "阪大 文系 2026 第1問", "DDDDDDDDD01"), add("kk-kyodai-kokugo-2026", "京大 国語 2026 第1問", "EEEEEEEEE01")]
     check("C0. 国公立の講座 (売っていない国語も) に動画を登録できる・セットのキー (set3) は 400", all(x.status_code == 200 for x in rv)
           and add("kk-kyodai-suri-set3", "x", "XXXXXXXXX01").status_code == 400, [x.status_code for x in rv])
     sess = {"id": "cs_live_kk1", "object": "checkout.session", "payment_status": "paid", "livemode": True, "amount_total": 6780,
             "customer_details": {"email": "Buyer@Example.invalid", "name": "国公立 太郎"},
-            "metadata": {"system": "juku-payment-kakomon", "items": "kk-kyodai-suri-set3,kk-kyodai-subun-2026", "total": "6780", "page": "kokkoritsu"}}
+            "metadata": {"system": "juku-payment-kakomon", "items": "kk-kyodai-suri-set3,kk-kyodai-butsuri-2026", "total": "6780", "page": "kokkoritsu"}}
     r1 = mod._kt_webhook_record(sess)
     r2 = mod._kt_webhook_record(dict(sess))
     conn = mod.db(); c = conn.cursor(); c.execute("SELECT * FROM kt_purchases"); rows = c.fetchall(); conn.close()
-    exp_keys = ["kk-kyodai-suri-2026", "kk-kyodai-suri-2025", "kk-kyodai-suri-2024", "kk-kyodai-subun-2026"]
+    exp_keys = ["kk-kyodai-suri-2026", "kk-kyodai-suri-2025", "kk-kyodai-suri-2024", "kk-kyodai-butsuri-2026"]
     check("C1. kt_purchases に 1 行 (セットを 3 年度に展開・再送で増えない)", r1 is True and r2 is True and len(rows) == 1
           and json.loads(rows[0]["item_keys"]) == exp_keys and rows[0]["amount"] == 6780 and rows[0]["status"] == "paid", [dict(x) for x in rows])
     body0 = MAILS[0]["body"] if MAILS else ""
@@ -210,8 +210,8 @@ def main():
           len(MAILS) == 1 and "国公立大学 過去問 解説動画" in MAILS[0]["subject"] and "共通テスト" not in MAILS[0]["subject"] + body0
           and "・国公立大学 過去問 京都大学 数学（理系） 2024年度\n" in body0 and "配信 " not in body0 and "配信日" not in body0
           and "動画（4本）は、下のリンクから" in body0 and "2028年3月31日（金）" in body0 and "course-videos.html?t=" in body0, MAILS)
-    check("C2b. 一部しか登録していないうちは「準備中・順に公開（全23本・目安2026年12月5日（土））・翌朝8時ごろにまとめて」と PDF の案内",
-          "いま公開している動画（4本）" in body0 and "順に公開します（全23本・すべての回がそろう目安は2026年12月5日（土））" in body0
+    check("C2b. 一部しか登録していないうちは「準備中・順に公開（全21本・目安2026年12月5日（土））・翌朝8時ごろにまとめて」と PDF の案内",
+          "いま公開している動画（4本）" in body0 and "順に公開します（全21本・すべての回がそろう目安は2026年12月5日（土））" in body0
           and "翌朝8時ごろにまとめて" in body0 and "問題冊子・解答用紙の PDF" in body0, body0)
     check("C2c. 回の番号の読み取り (最初の「第N問」・全角・空白・後ろの「理系第6問と共通」に引っぱられない)",
           mod._kk_ep_no("第5問 最大値の期待値（理系第6問と共通）") == 5 and mod._kk_ep_no("京大 理系 2024 第１０問") == 10
@@ -234,7 +234,7 @@ def main():
     me = client.get("/api/course/me", headers=H).json() if H else {}
     vids = sorted(v["title"] for v in me.get("videos", []))
     check("D1. 国公立だけの人もログインでき、自分の組の動画だけ見られる (阪大・国語は出ない)",
-          vr.status_code == 200 and vids == sorted(["京大 理系 2024 第1問", "京大 理系 2024 第2問", "京大 理系 2026 第1問", "京大 文系 2026 第1問", "第1問 複素数と定積分"]), (vr.status_code, vids))
+          vr.status_code == 200 and vids == sorted(["京大 理系 2024 第1問", "京大 理系 2024 第2問", "京大 理系 2026 第1問", "京大 物理 2026 第1問", "第1問 複素数と定積分"]), (vr.status_code, vids))
     check("D2. /me の kk 欄 (配信日なし・視聴期限)・kt 欄は空", [w["key"] for w in me.get("kk", [])] == exp_keys and all(w["delivery"] is None for w in me.get("kk", []))
           and me.get("kk_view_until") == "2028-03-31" and me.get("kt") == [] and me.get("kt_view_until") is None, json.dumps(me, ensure_ascii=False)[:400])
     k24 = next((w for w in me.get("kk", []) if w["key"] == "kk-kyodai-suri-2024"), {})
@@ -250,19 +250,14 @@ def main():
     rd = post({"items": "kk-kyodai-suri-set3", "email": "buyer@example.invalid"})
     check("D4. 買った組をもう一度選ぶと確認画面 (題は国公立・戻り先 kokkoritsu)", rd.status_code == 200 and "すでにお支払い済み" in rd.text
           and "国公立大学 過去問 解説動画" in rd.text and "kokkoritsu.html" in rd.text, rd.text[:300])
-    # 1 年分を持つ人のセット (将来 3 年そろった組) の差し引き: 決済画面の金額で確かめる
+    # 1 年分を持つ人のセット (11-29 に 3 年そろった京大文系) の差し引き: 決済画面の金額で確かめる
     mod._kt_webhook_record({"id": "cs_live_kk3", "payment_status": "paid", "amount_total": 1980, "livemode": True, "customer_email": "one@example.invalid",
                             "metadata": {"system": "juku-payment-kakomon", "items": "kk-kyodai-subun-2026"}})
-    mod.KT_PRODUCTS["kk-kyodai-subun-set3"] = {"name": "京都大学 数学（文系） 3年セット（2024〜2026年度）", "price": 4800,
-                                              "keys": ["kk-kyodai-subun-2026", "kk-kyodai-subun-2025", "kk-kyodai-subun-2024"], "subject": "kk-kyodai-subun"}
-    for y in (2025, 2024):
-        mod.KT_COURSES[f"kk-kyodai-subun-{y}"] = {"name": f"国公立大学 過去問 京都大学 数学（文系） {y}年度", "subject": "kk-kyodai-subun", "year": y, "delivery": None}
     r_up = post({"items": "kk-kyodai-subun-set3", "email": "one@example.invalid"})
     check("D5. 1 年分を持つ人が 3 年セットを買うと 2,820 円 (購入済みの年度を差し引き)", r_up.status_code == 303
           and fake.created[-1]["line_items"][0]["price_data"]["unit_amount"] == 2820, r_up.status_code)
-    del mod.KT_PRODUCTS["kk-kyodai-subun-set3"]
     set_today("2028-02-01")
-    rc = post({"items": "kk-handai-subun-2026", "email": "late@example.invalid"})
+    rc = post({"items": "kk-kyodai-butsuri-2026", "email": "late@example.invalid"})
     check("D6. 申込の締切 (2028-01-31) を過ぎたら 410", rc.status_code == 410 and "受付は終了" in rc.text and "国公立大学" in rc.text, rc.text[:200])
     set_today("2028-04-01")
     check("D7. 視聴期限 (2028-03-31) を過ぎたら見られない", mod._kt_keys_for_email("buyer@example.invalid") == [])
@@ -278,7 +273,7 @@ def main():
     check("E2b. 視聴ページは登録前の回を「準備中」と出す (回の表・大問の番号で照合)", "video pending" in cv and "準備中" in cv and "winter[k].episodes" in cv)
     i = legal.find('id="tokusho-kokkoritsu"'); sec = legal[i:legal.find("</section>", i)]
     check("E1b. 特商法の国公立の節: PDF を渡す・順次公開 (目安2026年12月5日)・返金の約束と「お渡しはありません」は消えた",
-          "問題冊子・解答用紙は、視聴ページ" in sec and "すべての回がそろう目安は2026年12月5日（土）" in sec and "公開されない回がある場合を含みます" not in sec and "お渡しはありません" not in sec, sec[:300])
+          "問題冊子・解答用紙（英語は問題のみ）は、視聴ページ" in sec and "すべての回がそろう目安は2026年12月5日（土）" in sec and "公開されない回がある場合を含みます" not in sec and "お渡しはありません" not in sec, sec[:300])
     ceo = read("ceo.html")
     check("E3. CEO の講座の選択肢に「国公立大学 過去問」の組", "国公立大学 過去問" in ceo and "/^kk-/.test(c.key)" in ceo)
     adm = client.get("/api/admin/course/videos", headers=ADMIN).json()
