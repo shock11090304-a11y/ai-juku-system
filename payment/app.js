@@ -1190,6 +1190,7 @@ const OVERRIDE_VALID_KEYS = new Set([
   'newStudents',   // 2026-05-07: 生徒追加機能
   'regLinks',      // 2026-06-01: Stripe登録(reg_id/cus_id)↔生徒名簿(studentId) の確定紐付け
   'studentEdits',  // 2026-06-03: 既存生徒の編集 (コース/月謝/学年/氏名) 上書き
+  'contactLinks',  // 2026-11-30: 生徒 → 連絡先のトーク (公式LINE・Instagram・Threads の DM の URL)
 ]);
 // 2026-06-03 (H-1) 後方互換のため寛容化: shape (object か) だけ厳格に見て、未知の top-level key は
 // 「拒否」ではなく「無視」する。旧来は未知 key が1つでもあると false を返し、呼び出し側が
@@ -1258,7 +1259,7 @@ function _mergeLocalOverridesIntoRemote(localOv, remoteOv, remoteUpdatedAt) {
       } else if (!remoteNewer && lv.paid && !(rv && rv.paid)) { remoteOv.payments[month][sid] = lv; merged = true; }
     }
   }
-  for (const k of ['mailSent', 'status', 'emails', 'payerNames', 'regLinks', 'studentEdits']) {
+  for (const k of ['mailSent', 'status', 'emails', 'payerNames', 'regLinks', 'studentEdits', 'contactLinks']) {
     const lo = localOv[k];
     if (!lo || typeof lo !== 'object' || Array.isArray(lo)) continue;
     if (!remoteOv[k] || typeof remoteOv[k] !== 'object') remoteOv[k] = {};
@@ -1277,6 +1278,7 @@ function _mergeLocalOverridesIntoRemote(localOv, remoteOv, remoteUpdatedAt) {
             continue;
           }
         } else if (remoteNewer) {
+          if (k === 'contactLinks' && madeAfterSync(lo[id] && lo[id].linkedAt)) { remoteOv[k][id] = lo[id]; merged = true; }
           continue;   // status / emails / payerNames / studentEdits は時刻を持たないので、remote が新しいときは足さない (削除の復活防止)
         }
         remoteOv[k][id] = lo[id]; merged = true;
@@ -1439,6 +1441,16 @@ const CloudSync = {
                   localStorage.setItem(LS_KEY, JSON.stringify(STATE.overrides));
                   console.log('[CloudSync] pushNow: merged', regMerged, 'remote regLinks before push');
                 }
+              }
+              // 2026-11-30: contactLinks (連絡先のトーク) も同じく remote にだけある生徒を取り込む (このセッションで外した生徒は除く)
+              if (remoteOv.contactLinks && typeof remoteOv.contactLinks === 'object' && !Array.isArray(remoteOv.contactLinks)) {
+                if (!STATE.overrides.contactLinks) STATE.overrides.contactLinks = {};
+                const cDel = this._deletedContactSids || null;
+                let cMerged = 0;
+                for (const sid of Object.keys(remoteOv.contactLinks)) {
+                  if (!(sid in STATE.overrides.contactLinks) && !(cDel && cDel.has(sid))) { STATE.overrides.contactLinks[sid] = remoteOv.contactLinks[sid]; cMerged++; }
+                }
+                if (cMerged) { localStorage.setItem(LS_KEY, JSON.stringify(STATE.overrides)); if (typeof refresh === 'function') refresh(); }
               }
               // 2026-06-03: studentEdits も「remote にあって local に無い studentId」を merge (別デバイスでの編集消失防止)
               if (remoteOv.studentEdits && typeof remoteOv.studentEdits === 'object' && !Array.isArray(remoteOv.studentEdits)) {
@@ -1666,6 +1678,60 @@ function setRegLink(studentId, regId, customerId, by = 'manual') {
   // 再紐付けしたら「解除済み」記録から外す (再確定を尊重)
   if (typeof CloudSync !== 'undefined' && CloudSync._deletedRegLinkSids) CloudSync._deletedRegLinkSids.delete(String(studentId));
   saveOverrides();
+}
+// 💬 2026-11-30 塾長「それぞれLINEのアカウントと紐付けして」「もしくはInstagramかThreadsのアカウント」
+//   生徒ごとに、連絡に使うトーク (公式LINE の chat.line.biz・Instagram・Threads の DM) の URL を 1 つ持つ。
+//   名前の下の「💬 LINE」などを押すとそのトークが開く。URL の形はこの 3 つだけ受ける (ほかのサイトへのリンクを作らない)。
+const CONTACT_KINDS = {
+  line: { icon: '💬', label: 'LINE', re: /^https:\/\/chat\.line\.biz\/U[0-9a-f]{32}\/chat\/U[0-9a-f]{32}$/ },
+  instagram: { icon: '📷', label: 'Instagram', re: /^https:\/\/www\.instagram\.com\/direct\/t\/[0-9]{5,30}\/?$/ },
+  threads: { icon: '🧵', label: 'Threads', re: /^https:\/\/www\.threads\.(?:com|net)\/messages\/t\/[0-9]{5,30}\/?$/ },
+};
+function contactKindOf(url) {
+  const u = String(url || '').trim().split(/[?#]/)[0];
+  for (const k of Object.keys(CONTACT_KINDS)) if (CONTACT_KINDS[k].re.test(u)) return { kind: k, url: u };
+  return null;
+}
+function getContact(studentId) {
+  const c = STATE.overrides.contactLinks && STATE.overrides.contactLinks[studentId];
+  if (!c || !CONTACT_KINDS[c.kind] || !CONTACT_KINDS[c.kind].re.test(c.url || '')) return null;
+  return c;
+}
+function setContact(studentId, url, name) {
+  const k = contactKindOf(url);
+  if (!k) return false;
+  if (!STATE.overrides.contactLinks) STATE.overrides.contactLinks = {};
+  STATE.overrides.contactLinks[studentId] = { kind: k.kind, url: k.url, name: String(name || '').slice(0, 60), linkedAt: new Date().toISOString() };
+  if (typeof CloudSync !== 'undefined' && CloudSync._deletedContactSids) CloudSync._deletedContactSids.delete(String(studentId));
+  saveOverrides();
+  return true;
+}
+function deleteContact(studentId) {
+  if (STATE.overrides.contactLinks && (studentId in STATE.overrides.contactLinks)) {
+    delete STATE.overrides.contactLinks[studentId];
+    if (typeof CloudSync !== 'undefined') {
+      if (!CloudSync._deletedContactSids) CloudSync._deletedContactSids = new Set();
+      CloudSync._deletedContactSids.add(String(studentId));
+    }
+    saveOverrides();
+  }
+}
+function contactCellHtml(s) {
+  const c = getContact(s.id);
+  if (!c) return `<div class="contact-line"><button class="contact-add" data-action="contact-edit" title="連絡に使うトーク (公式LINE・Instagram・Threads) の URL を入れる">＋ 連絡先</button></div>`;
+  const k = CONTACT_KINDS[c.kind];
+  const tip = `${k.label}${c.name ? '：' + c.name : ''}`;
+  return `<div class="contact-line"><a class="contact-link ck-${c.kind}" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="${escapeHtml(tip)}">${k.icon} ${escapeHtml(k.label)}${c.name ? ' <span class="contact-name">' + escapeHtml(c.name) + '</span>' : ''}</a><button class="contact-edit" data-action="contact-edit" title="連絡先を変える・外す">✏️</button></div>`;
+}
+function handleContactEdit(studentId, studentName) {
+  const cur = getContact(studentId);
+  const v = prompt(`「${studentName}」さんの連絡に使うトークの URL を貼ってください。\n\n・公式LINE: https://chat.line.biz/U…/chat/U…\n・Instagram: https://www.instagram.com/direct/t/…\n・Threads: https://www.threads.com/messages/t/…\n\n空にして OK を押すと、連絡先を外します。`, cur ? cur.url : '');
+  if (v === null) return;
+  if (!v.trim()) { if (cur && confirm('連絡先を外しますか？')) { deleteContact(studentId); refresh(); } return; }
+  if (!contactKindOf(v)) { alert('この URL は使えません。公式LINE のチャット・Instagram の DM・Threads の DM のトークの URL を貼ってください。'); return; }
+  const nm = prompt('トークの相手の表示名（例：保護者の LINE の名前）。わからなければ空のままで OK。', cur ? (cur.name || '') : '');
+  setContact(studentId, v, nm === null ? (cur ? cur.name : '') : nm.trim());
+  refresh();
 }
 function deleteRegLink(studentId) {
   if (STATE.overrides.regLinks && (studentId in STATE.overrides.regLinks)) {
@@ -2642,7 +2708,7 @@ function renderAll() {
     return `
     <tr data-student-id="${s.id}">
       <td class="id-cell">#${s.id}</td>
-      <td class="name-cell">${escapeHtml(s.name)}</td>
+      <td><div class="name-cell">${escapeHtml(s.name)}</div>${contactCellHtml(s)}</td>
       <td>${escapeHtml(s.grade || '—')}</td>
       <td class="course-cell">${coursesTags(s.courses)}<button class="course-edit-btn" data-action="edit" title="コース・月謝・学年を変更">✏️ 変更</button></td>
       <td class="ta-r fee-cell">${yen(s.fee)}</td>
@@ -2660,10 +2726,12 @@ function renderAll() {
     const btn = e.target.closest('[data-action]');
     if (!btn) return;
     const a = btn.dataset.action;
-    if (a !== 'toggle' && a !== 'link-reg' && a !== 'unlink-reg' && a !== 'edit' && a !== 'spot-charge' && a !== 'card-update') return;  // email/payer/status は oninput/onchange 側で処理
+    if (a !== 'toggle' && a !== 'link-reg' && a !== 'unlink-reg' && a !== 'edit' && a !== 'spot-charge' && a !== 'card-update' && a !== 'contact-edit') return;  // email/payer/status は oninput/onchange 側で処理
     const tr = btn.closest('tr');
     const id = parseInt(tr.dataset.studentId, 10);
-    if (a === 'toggle') {
+    if (a === 'contact-edit') {
+      handleContactEdit(id, (tr.querySelector('.name-cell')?.textContent || `#${id}`).trim());
+    } else if (a === 'toggle') {
       const pay = getPayment(month, id);
       const newPaid = !(pay && pay.paid);
       setPayment(month, id, newPaid, newPaid ? new Date().toISOString().slice(0, 10) : '', newPaid ? '手動チェック' : '', null);
@@ -3099,7 +3167,7 @@ function applyRemoteOverridesToState(remote) {
   try { ov = JSON.parse(remote.value); } catch (_) { return false; }
   if (typeof _isValidOverrides === 'function' && !_isValidOverrides(ov)) return false;
   STATE.overrides = ov;
-  for (const k of ['payments', 'emails', 'payerNames', 'mailSent', 'status', 'regLinks', 'studentEdits']) if (!STATE.overrides[k]) STATE.overrides[k] = {};
+  for (const k of ['payments', 'emails', 'payerNames', 'mailSent', 'status', 'regLinks', 'studentEdits', 'contactLinks']) if (!STATE.overrides[k]) STATE.overrides[k] = {};
   if (!STATE.overrides.newStudents) STATE.overrides.newStudents = [];
   try { localStorage.setItem(LS_KEY, JSON.stringify(STATE.overrides)); } catch (_) {}
   try { if (typeof mergeNewStudentsIntoData === 'function') mergeNewStudentsIntoData(); } catch (_) {}

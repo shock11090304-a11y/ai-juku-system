@@ -277,6 +277,16 @@ body {
 
 .id-cell { color: var(--text-muted); font-size: 0.78rem; font-feature-settings: 'tnum'; }
 .name-cell { font-weight: 600; color: var(--text); }
+/* 💬 2026-11-30 連絡先のトーク (公式LINE・Instagram・Threads) */
+.contact-line { display:flex; gap:4px; align-items:center; margin-top:4px; flex-wrap:wrap; }
+.contact-link { display:inline-block; padding:2px 8px; border-radius:6px; font-size:0.74rem; font-weight:700; text-decoration:none; color:#fff; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.18); }
+.contact-link .contact-name { font-weight:500; opacity:0.85; }
+
+.contact-link.ck-line { background:rgba(6,199,85,0.18); border-color:rgba(6,199,85,0.5); color:#86efac; }
+.contact-link.ck-instagram { background:rgba(225,48,108,0.16); border-color:rgba(225,48,108,0.5); color:#f9a8d4; }
+.contact-link.ck-threads { background:rgba(255,255,255,0.10); border-color:rgba(255,255,255,0.35); color:#e5e7eb; }
+.contact-add, .contact-edit { background:transparent; border:1px dashed rgba(255,255,255,0.25); color:var(--text-dim); border-radius:6px; font-size:0.72rem; padding:1px 6px; cursor:pointer; font-family:inherit; }
+.contact-edit { border-style:solid; }
 .fee-cell { font-weight: 700; color: var(--primary-light); }
 .email-cell { color: var(--text-dim); font-size: 0.78rem; }
 .email-empty { color: var(--error); font-style: italic; font-size: 0.75rem; }
