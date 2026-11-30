@@ -1692,46 +1692,128 @@ function contactKindOf(url) {
   for (const k of Object.keys(CONTACT_KINDS)) if (CONTACT_KINDS[k].re.test(u)) return { kind: k, url: u };
   return null;
 }
-function getContact(studentId) {
-  const c = STATE.overrides.contactLinks && STATE.overrides.contactLinks[studentId];
-  if (!c || !CONTACT_KINDS[c.kind] || !CONTACT_KINDS[c.kind].re.test(c.url || '')) return null;
-  return c;
+// 👪 2026-11-30 塾長「保護者も結びつかせて」: 1 人に「本人」と「保護者」の 2 つのトークを持てる。
+//   形: contactLinks[sid] = { student?: {kind,url,name}, parent?: {kind,url,name}, linkedAt }
+//   古い形 ({kind,url,name,linkedAt} 1 つ) は who (なければ本人) として読む。
+const CONTACT_WHO = { student: '本人', parent: '保護者' };
+function contactEntryOk(c) { return !!(c && CONTACT_KINDS[c.kind] && CONTACT_KINDS[c.kind].re.test(c.url || '')); }
+function contactSlots(studentId) {
+  const e = STATE.overrides.contactLinks && STATE.overrides.contactLinks[studentId];
+  const r = { student: null, parent: null };
+  if (!e || typeof e !== 'object') return r;
+  if (e.kind) { r[e.who === 'parent' ? 'parent' : 'student'] = contactEntryOk(e) ? e : null; return r; }
+  for (const w of Object.keys(CONTACT_WHO)) if (contactEntryOk(e[w])) r[w] = e[w];
+  return r;
 }
-function setContact(studentId, url, name) {
+function getContact(studentId, who) {
+  const r = contactSlots(studentId);
+  return who ? r[who] : (r.parent || r.student);
+}
+function setContact(studentId, who, url, name) {
   const k = contactKindOf(url);
-  if (!k) return false;
+  if (!k || !CONTACT_WHO[who]) return false;
   if (!STATE.overrides.contactLinks) STATE.overrides.contactLinks = {};
-  STATE.overrides.contactLinks[studentId] = { kind: k.kind, url: k.url, name: String(name || '').slice(0, 60), linkedAt: new Date().toISOString() };
+  const cur = contactSlots(studentId);
+  cur[who] = { kind: k.kind, url: k.url, name: String(name || '').slice(0, 60) };
+  const e = { linkedAt: new Date().toISOString() };
+  for (const w of Object.keys(CONTACT_WHO)) if (cur[w]) e[w] = { kind: cur[w].kind, url: cur[w].url, name: cur[w].name || '' };
+  STATE.overrides.contactLinks[studentId] = e;
   if (typeof CloudSync !== 'undefined' && CloudSync._deletedContactSids) CloudSync._deletedContactSids.delete(String(studentId));
   saveOverrides();
   return true;
 }
-function deleteContact(studentId) {
-  if (STATE.overrides.contactLinks && (studentId in STATE.overrides.contactLinks)) {
+function deleteContact(studentId, who) {
+  if (!STATE.overrides.contactLinks || !(studentId in STATE.overrides.contactLinks)) return;
+  const cur = contactSlots(studentId);
+  if (who) cur[who] = null; else { cur.student = null; cur.parent = null; }
+  if (cur.student || cur.parent) {
+    const e = { linkedAt: new Date().toISOString() };
+    for (const w of Object.keys(CONTACT_WHO)) if (cur[w]) e[w] = { kind: cur[w].kind, url: cur[w].url, name: cur[w].name || '' };
+    STATE.overrides.contactLinks[studentId] = e;
+  } else {
     delete STATE.overrides.contactLinks[studentId];
     if (typeof CloudSync !== 'undefined') {
       if (!CloudSync._deletedContactSids) CloudSync._deletedContactSids = new Set();
       CloudSync._deletedContactSids.add(String(studentId));
     }
-    saveOverrides();
   }
+  saveOverrides();
+}
+function contactChipHtml(c, who) {
+  const k = CONTACT_KINDS[c.kind];
+  const tip = `${CONTACT_WHO[who]}の${k.label}${c.name ? '：' + c.name : ''}`;
+  return `<a class="contact-link ck-${c.kind}" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="${escapeHtml(tip)}"><span class="contact-who">${CONTACT_WHO[who]}</span> ${k.icon} ${escapeHtml(k.label)}${c.name ? ' <span class="contact-name">' + escapeHtml(c.name) + '</span>' : ''}</a>`;
 }
 function contactCellHtml(s) {
-  const c = getContact(s.id);
-  if (!c) return `<div class="contact-line"><button class="contact-add" data-action="contact-edit" title="連絡に使うトーク (公式LINE・Instagram・Threads) の URL を入れる">＋ 連絡先</button></div>`;
-  const k = CONTACT_KINDS[c.kind];
-  const tip = `${k.label}${c.name ? '：' + c.name : ''}`;
-  return `<div class="contact-line"><a class="contact-link ck-${c.kind}" href="${escapeHtml(c.url)}" target="_blank" rel="noopener" title="${escapeHtml(tip)}">${k.icon} ${escapeHtml(k.label)}${c.name ? ' <span class="contact-name">' + escapeHtml(c.name) + '</span>' : ''}</a><button class="contact-edit" data-action="contact-edit" title="連絡先を変える・外す">✏️</button></div>`;
+  const r = contactSlots(s.id);
+  const parts = [];
+  for (const w of ['parent', 'student']) {
+    if (r[w]) parts.push(contactChipHtml(r[w], w) + `<button class="contact-edit" data-action="contact-edit" data-who="${w}" title="${CONTACT_WHO[w]}の連絡先を変える・外す">✏️</button>`);
+  }
+  for (const w of ['parent', 'student']) {
+    if (!r[w]) parts.push(`<button class="contact-add" data-action="contact-edit" data-who="${w}" title="${CONTACT_WHO[w]}と連絡に使うトーク (公式LINE・Instagram・Threads) の URL を入れる">＋ ${CONTACT_WHO[w]}</button>`);
+  }
+  return `<div class="contact-line">${parts.join('')}</div>`;
 }
-function handleContactEdit(studentId, studentName) {
-  const cur = getContact(studentId);
-  const v = prompt(`「${studentName}」さんの連絡に使うトークの URL を貼ってください。\n\n・公式LINE: https://chat.line.biz/U…/chat/U…\n・Instagram: https://www.instagram.com/direct/t/…\n・Threads: https://www.threads.com/messages/t/…\n\n空にして OK を押すと、連絡先を外します。`, cur ? cur.url : '');
+function handleContactEdit(studentId, studentName, who) {
+  who = CONTACT_WHO[who] ? who : 'parent';
+  const label = CONTACT_WHO[who];
+  const cur = getContact(studentId, who);
+  const v = prompt(`「${studentName}」さんの【${label}】と連絡に使うトークの URL を貼ってください。\n\n・公式LINE: https://chat.line.biz/U…/chat/U…\n・Instagram: https://www.instagram.com/direct/t/…\n・Threads: https://www.threads.com/messages/t/…\n\n空にして OK を押すと、${label}の連絡先を外します。`, cur ? cur.url : '');
   if (v === null) return;
-  if (!v.trim()) { if (cur && confirm('連絡先を外しますか？')) { deleteContact(studentId); refresh(); } return; }
+  if (!v.trim()) { if (cur && confirm(`${label}の連絡先を外しますか？`)) { deleteContact(studentId, who); refresh(); } return; }
   if (!contactKindOf(v)) { alert('この URL は使えません。公式LINE のチャット・Instagram の DM・Threads の DM のトークの URL を貼ってください。'); return; }
-  const nm = prompt('トークの相手の表示名（例：保護者の LINE の名前）。わからなければ空のままで OK。', cur ? (cur.name || '') : '');
-  setContact(studentId, v, nm === null ? (cur ? cur.name : '') : nm.trim());
+  const nm = prompt(`トークの相手の表示名（${label}の LINE などの名前）。わからなければ空のままで OK。`, cur ? (cur.name || '') : '');
+  setContact(studentId, who, v, nm === null ? (cur ? cur.name : '') : nm.trim());
   refresh();
+}
+// 💬 2026-11-30 塾長「未入金にメッセージを送りやすくしたい」: 未入金の行の「💬 督促」で、
+//   LINE 向けの短い文をコピーして保護者のトーク (なければ本人) を開く。送信は塾長が貼って押す (自動では送らない)。
+const DEFAULT_LINE_DUN_BODY = `保護者様
+いつもお世話になっております。{{juku}}です。
+
+{{monthJa}}の月謝（{{fee}}円）につきまして、現時点で当塾の口座にてご入金の確認が取れておりません。
+お手数ですが、{{deadlineBy}}お振込み、または下記のカード決済にてお支払いをお願いいたします。
+{{paymentLink}}
+
+すでにお手続き済みでしたら、行き違いとなり申し訳ございません。
+ご不明な点がございましたら、このLINEでお気軽にご連絡ください。
+何卒よろしくお願いいたします。`;
+function buildLineDunFor(studentId) {
+  const s = STATE.data.students.find(x => x.id === studentId);
+  if (!s) return '';
+  const month = STATE.currentMonth;
+  const vars = {
+    student: s.name, juku: (SETTINGS.jukuName && !/◯|〇/.test(SETTINGS.jukuName)) ? SETTINGS.jukuName : 'トリリオン英語塾', owner: SETTINGS.ownerName,
+    month, monthJa: monthLabelJa(month), fee: (s.fee || 0).toLocaleString('ja-JP'),
+    deadline: deadlineForMonth(month).replace(/^(\d{4})-0?(\d{1,2})-0?(\d{1,2})$/, '$2月$3日'),
+    // 期限を過ぎていたら「◯日までに」を書かない (過ぎた日付を期限として送らない)
+    deadlineBy: deadlineForMonth(month) >= new Date().toISOString().slice(0, 10) ? deadlineForMonth(month).replace(/^(\d{4})-0?(\d{1,2})-0?(\d{1,2})$/, '$2月$3日までに') : 'お早めに',
+    paymentLink: paymentLinkFor(s),
+  };
+  let t = renderTemplate(SETTINGS.lineDunBody || DEFAULT_LINE_DUN_BODY, vars);
+  if (/\(未設定\)/.test(vars.paymentLink)) t = t.replace(/、または下記のカード決済にて/, 'にて').replace(/\n\(未設定\)\n/, '\n');
+  return t;
+}
+function openLineDun(studentId) {
+  const r = contactSlots(studentId);
+  const c = r.parent || r.student;
+  if (!c) { alert('連絡先のトークが入っていません。名前の下の「＋ 保護者」から入れてください。'); return; }
+  const text = buildLineDunFor(studentId);
+  const who = r.parent ? '保護者' : '本人';
+  if (!r.parent && !confirm(`保護者のトークが入っていないので、本人のトーク（${CONTACT_KINDS[c.kind].label}${c.name ? '：' + c.name : ''}）を開きます。よろしいですか？`)) return;
+  copyToClipboard(text);   // 先にコピー (新しいタブに移るとクリップボードに書けないことがある)
+  const win = window.open(c.url, '_blank');
+  if (win) { try { win.opener = null; } catch (_) {} }
+  setMailSent(STATE.currentMonth, studentId, new Date().toISOString().slice(0, 10));
+  showToastSimple(`📋 督促文をコピーしました。開いた${who}のトーク（${CONTACT_KINDS[c.kind].label}）に貼って送ってください。`);
+  if (!win) alert('トークが開けませんでした（ポップアップが止められた可能性）。督促文はコピー済みです。');
+}
+function showToastSimple(msg) {
+  let el = document.getElementById('simpleToast');
+  if (!el) { el = document.createElement('div'); el.id = 'simpleToast'; el.className = 'simple-toast'; document.body.appendChild(el); }
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 6000);
 }
 function deleteRegLink(studentId) {
   if (STATE.overrides.regLinks && (studentId in STATE.overrides.regLinks)) {
@@ -2489,7 +2571,7 @@ async function renderUnpaid() {
     return `
     <tr data-student-id="${s.id}" data-stripe-customer="${stripeCust ? escapeHtml(stripeCust.customerId) : ''}">
       <td class="id-cell">#${s.id}</td>
-      <td class="name-cell">${escapeHtml(s.name)}</td>
+      <td><div class="name-cell">${escapeHtml(s.name)}</div>${contactCellHtml(s)}</td>
       <td>${escapeHtml(s.grade || '—')}</td>
       <td class="ta-r fee-cell">${yen(s.fee)}</td>
       <td><input type="text" class="email-input" data-action="email" placeholder="メール未登録" value="${escapeHtml(email)}"></td>
@@ -2497,6 +2579,7 @@ async function renderUnpaid() {
       <td class="ta-c">${status}</td>
       <td class="ta-c">
         <div class="mail-actions">
+          ${getContact(s.id) ? `<button class="icon-btn icon-btn-line" data-action="line-dun" title="督促文をコピーして${getContact(s.id, 'parent') ? '保護者' : '本人'}のトークを開く">💬 ${getContact(s.id, 'parent') ? '保護者に' : '本人に'}督促</button>` : ''}
           <button class="icon-btn" data-action="mail-preview" title="メール内容を確認">📧 確認</button>
           <button class="icon-btn ${sent ? 'icon-btn-success' : ''}" data-action="mail-send" title="メーラーで開く" ${email ? '' : 'disabled'}>${sent ? '✓ 送信' : '➜ 送信'}</button>
           ${stripeCust ? `<button class="icon-btn" data-action="past-due-one" title="この生徒に Stripe 請求書を発行">💳 請求書</button>` : ''}
@@ -2528,6 +2611,11 @@ async function renderUnpaid() {
       setPayment(month, id, true, new Date().toISOString().slice(0, 10), '手動チェック', null);
       refresh();
       showInstantPayUndoToast(month, id, name);
+    } else if (a === 'line-dun') {
+      openLineDun(id);
+      renderUnpaid();
+    } else if (a === 'contact-edit') {
+      handleContactEdit(id, (tr.querySelector('.name-cell')?.textContent || `#${id}`).trim(), btn.dataset.who);
     } else if (a === 'mail-preview') {
       openMailPreview(id);
     } else if (a === 'mail-send') {
@@ -2730,7 +2818,7 @@ function renderAll() {
     const tr = btn.closest('tr');
     const id = parseInt(tr.dataset.studentId, 10);
     if (a === 'contact-edit') {
-      handleContactEdit(id, (tr.querySelector('.name-cell')?.textContent || `#${id}`).trim());
+      handleContactEdit(id, (tr.querySelector('.name-cell')?.textContent || `#${id}`).trim(), btn.dataset.who);
     } else if (a === 'toggle') {
       const pay = getPayment(month, id);
       const newPaid = !(pay && pay.paid);
