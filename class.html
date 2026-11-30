@@ -193,6 +193,9 @@
     .uv-acc { margin-left:0.5rem; font-size:0.74rem; color:#fde68a; font-weight:700; }
     .uv-link { display:block; padding:0.45rem 0.6rem; margin-top:0.3rem; border-radius:9px; background:rgba(255,255,255,0.05); border:1px solid rgba(52,211,153,0.3); color:#d1fae5; text-decoration:none; font-size:0.84rem; font-weight:700; line-height:1.45; word-break:break-all; }
     .uv-link:active { background:rgba(52,211,153,0.15); }
+    button.uv-link { width:100%; text-align:left; font-family:inherit; cursor:pointer; }
+    .uv-player { margin-top:0.35rem; }
+    .uv-player .uv-ext { display:inline-block; margin-top:0.25rem; font-size:0.74rem; color:#6ee7b7; }
     /* 📺 今週見るスタサプ: 講座名 (1 行で省略記号) と「第N講「題名」」(2 行まで) を分ける = スマホでも第N講が切れない。
        nowrap は使わない (長い題名が画面幅を押し広げない。日本語はどこでも折れる) */
     .sp-card { border-color:rgba(251,113,133,0.35); background:rgba(251,113,133,0.06); }
@@ -367,9 +370,11 @@
     }
     // 続けて見た位置だけを進める (先へ飛ばした分は数えない・目安)。30 秒ごと・止めたとき・閉じたとき・画面を離れたときに送る。
     var _ccpLive = [];
-    function trackVideo(holder, rid) {
+    //   post (省略可) = function (event, extra) → Promise。単元の動画 (2026-11-30) は専用の口へ送る。
+    function trackVideo(holder, rid, post) {
       if (!rid || !holder) return;
-      ccpPost('video', rid, 'open').catch(function () {});
+      var postEv = post || function (ev, ex) { return ccpPost('video', rid, ev, ex); };
+      postEv('open').catch(function () {});
       var iframe = holder.querySelector('iframe');
       if (!iframe) return;
       loadYtApi().then(function (YT) {
@@ -386,7 +391,7 @@
           if (maxT >= sent + 1) {
             sent = maxT;
             var ex = { watched_sec: Math.floor(maxT) }; if (dur) ex.duration_sec = Math.round(dur);
-            ccpPost('video', rid, 'watch', ex).catch(function () {});
+            postEv('watch', ex).catch(function () {});
           }
         }
         function stop() { if (timer) { clearInterval(timer); timer = null; } }
@@ -2196,7 +2201,10 @@
           var u = uvVideoUrl(v);
           if (!u) return '';
           var ico = v.kind === 'explain' ? '📘' : '✏️';
-          return '<a class="uv-link" href="' + esc(u) + '" target="_blank" rel="noopener">' + ico + ' ' + esc(v.label || '') + '</a>';
+          // 👀 2026-11-30 その場で再生して「開いた・見た位置」を残す (補強の解説動画と同じ)。key は英数字とハイフンだけ通す。
+          var key = /^[a-z0-9-]{1,20}$/.test(String(v.key || '')) ? String(v.key) : '';
+          return '<button type="button" class="uv-link" data-uvkey="' + esc(key) + '" data-yt="' + esc(v.youtube_id) + '" data-label="' + esc(ico + ' ' + (v.label || '')) + '">▶ ' + ico + ' ' + esc(v.label || '') + '</button>'
+            + '<div class="uv-player" hidden></div>';
         }).filter(Boolean);
         if (!links.length) return;
         var acc = isFinite(Number(it.accuracy_pct)) ? Number(it.accuracy_pct) : null;
@@ -2210,6 +2218,24 @@
         + '<div class="card-meta" style="margin-bottom:0.35rem;">英文法のドリル（宿題・単元ドリル）で正解率が80%に届いていない単元です。📘 説明動画で考え方を確かめてから、✏️ 問題演習の解説で解き方を見直し、もう一度ドリルを解きましょう。</div>'
         + rows.join('') + '</div>';
     }
+    function uvPost(key, ev, extra) {
+      return api('/api/student/class/unit-videos/progress', { method: 'POST', body: JSON.stringify(Object.assign({ key: key, event: ev }, extra || {})) });
+    }
+    function wireUnitVideos(box) {
+      box.querySelectorAll('button.uv-link').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var pl = btn.nextElementSibling;
+          if (!pl || !pl.classList.contains('uv-player')) return;
+          var label = btn.getAttribute('data-label') || '';
+          if (pl.hidden) {
+            var yt = btn.getAttribute('data-yt'), key = btn.getAttribute('data-uvkey');
+            pl.innerHTML = ytEmbedHtml(yt) + '<a class="uv-ext" href="https://youtu.be/' + encodeURIComponent(yt) + '" target="_blank" rel="noopener">YouTube で開く ↗</a>';
+            pl.hidden = false; btn.textContent = '■ 閉じる ' + label;
+            if (key) trackVideo(pl, key, function (ev, ex) { return uvPost(key, ev, ex); });
+          } else { closePlayer(pl); btn.textContent = '▶ ' + label; }
+        });
+      });
+    }
     async function loadUnitVideoCard() {
       var box = document.getElementById('unitVideoCard');
       if (!box) return;
@@ -2218,6 +2244,7 @@
         var h = unitVideoCardHtml(d && d.items);
         box.innerHTML = h;
         box.hidden = !h;
+        wireUnitVideos(box);
       } catch (e) {
         box.innerHTML = ''; box.hidden = true;   // 旧サーバ (404)・通信の失敗は黙って隠す (宿題の表示を邪魔しない)
       }

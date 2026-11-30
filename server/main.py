@@ -1892,6 +1892,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_sapuri_lesson_progress_student ON sapuri_lesson_progress(student_id, watched_at);
     -- 👀 授業の補強プリント・解説動画を「誰が開いたか・やったか・動画をどこまで見たか」(2026-11-26 塾長「誰がやったか、誰が動画を見たかわかるようにして」)。
     --   kind='file' は class_files.id・kind='video' は class_recordings.id。1 生徒×1 つに 1 行。題名は持たない。
+    --   kind='unit' は 🎬 単元の動画 (2026-11-30・item_id = 説明動画 1000+回・解説の前半 2000+回・後半 3000+回)。
     --   student_id を持つ → 生徒の削除・統合の 5 つの一覧に入れてある。塾長の確認入室 (impersonation) は記録しない。
     --   日時は書き込み側が必ず _utc_naive_iso() を入れる。watched_sec は「見た位置の最大」(早送りも含む・目安)。
     CREATE TABLE IF NOT EXISTS class_content_progress (
@@ -57125,7 +57126,8 @@ class AttendanceReportRequest(BaseModel):
 # ===== 👀 補強プリント・解説動画の取り組み (2026-11-26 塾長「誰がやったか、誰が動画を見たかわかるようにして」) =====
 #   表 class_content_progress。生徒: 開く (プリントは download で自動・動画は ▶ 再生) / ✓ やった / 動画の見た位置。
 #   塾長: GET /api/admin/class/progress?class_label= でクラスの受講生×補強の一覧。
-_CCP_KINDS = ("file", "video")
+_CCP_KINDS = ("file", "video", "unit")   # unit = 🎬 単元の動画 (2026-11-30・item_id は _tg_key_code の番号)
+_CCP_CLASS_KINDS = ("file", "video")      # POST /api/student/class/progress で受ける種類 (unit は専用の口)
 
 
 def _ccp_ready() -> bool:
@@ -57270,7 +57272,7 @@ def student_class_progress(payload: ClassProgressRequest, request: Request, auth
     _require_tsujuku_student(student)
     kind = str(payload.kind or "")
     ev = str(payload.event or "")
-    if kind not in _CCP_KINDS or ev not in ("open", "watch", "done", "undone"):
+    if kind not in _CCP_CLASS_KINDS or ev not in ("open", "watch", "done", "undone"):
         raise HTTPException(status_code=400, detail="記録できない種類です")
     if ev == "watch" and kind != "video":
         raise HTTPException(status_code=400, detail="記録できない種類です")
@@ -69851,6 +69853,93 @@ def admin_unit_video_bulk(payload: UnitVideoBulkRequest, request: Request, autho
     if not items or len(items) > len(TG_VIDEOS):
         raise HTTPException(status_code=400, detail="items は 1〜61 件です")
     return _tg_set_links([(it.key, it.youtube_url) for it in items])
+
+
+# 👀 単元の動画を「誰が開いたか・どこまで見たか」(2026-11-30 塾長「単元の動画も開いた記録を取れるようにして」)。
+#   補強と同じ表 class_content_progress に kind='unit' で残す (削除・統合の一覧はそのまま効く)。item_id は動画の key の番号。
+#   生徒: 通塾生アプリは ▶ 再生で開いた + 続けて見た位置・マイページは押したら開いた。塾長の確認入室は残さない。
+_TG_CODE_BASE = {"explain": 1000, "a": 2000, "b": 3000}
+
+
+def _tg_key_code(key: str) -> Optional[int]:
+    v = TG_VIDEO_BY_KEY.get(str(key or ""))
+    if not v:
+        return None
+    return _TG_CODE_BASE["explain" if v["kind"] == "explain" else ("a" if v["half"] == "前半" else "b")] + int(v["no"])
+
+
+def _tg_code_key(code) -> Optional[str]:
+    try:
+        n = int(code)
+    except (TypeError, ValueError):
+        return None
+    base, no = (n // 1000) * 1000, n % 1000
+    k = {1000: f"tg-exp-{no:02d}", 2000: f"tg-prc-{no:02d}-a", 3000: f"tg-prc-{no:02d}-b"}.get(base)
+    return k if (k and k in TG_VIDEO_BY_KEY) else None
+
+
+class UnitVideoProgressRequest(BaseModel):
+    key: str                     # tg-exp-01 など
+    event: str                   # open / watch
+    watched_sec: Optional[int] = None
+    duration_sec: Optional[int] = None
+
+
+@app.post("/api/student/class/unit-videos/progress")
+def student_unit_video_progress(payload: UnitVideoProgressRequest, request: Request, authorization: Optional[str] = Header(None)):
+    """👀 生徒: 単元の動画を開いた・見た位置を残す。本人のトークンだけ・URL の入っている動画だけ。
+    塾長の確認入室は残さない (recorded=false)。AI 呼び出しなし。★prefix /api/student/class/ は AIなし枠でも許可済み。"""
+    _check_rate_limit_caller(request, authorization, bucket="class_unit_videos_progress", limit=120, window=60)
+    student = _get_current_student(authorization)
+    if not student:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    ev = str(payload.event or "")
+    code = _tg_key_code(payload.key)
+    if code is None or ev not in ("open", "watch"):
+        raise HTTPException(status_code=400, detail="記録できない種類です")
+    if _is_impersonation_auth(authorization):
+        return {"ok": True, "recorded": False}
+    if not _ccp_ready():
+        raise HTTPException(status_code=503, detail="表の準備待ちです (デプロイ直後は数分かかります)")
+    conn = db()
+    try:
+        if str(payload.key) not in _tg_link_map(conn):
+            raise HTTPException(status_code=404, detail="見つかりません")
+        dur = payload.duration_sec if (payload.duration_sec and payload.duration_sec > 0) else None
+        r = _ccp_record(conn, int(student["id"]), "unit", code, opened=(ev == "open"),
+                        watched_sec=(payload.watched_sec if payload.watched_sec is not None else None), duration_sec=dur)
+        if r is None:
+            return JSONResponse(status_code=500, content={"ok": False, "error": "記録できませんでした。もう一度お試しください"})
+        cell = _ccp_cell(r)
+        return {"ok": True, "recorded": True, "progress": {"opened": cell["opened"], "watched_pct": cell["watched_pct"]}}
+    finally:
+        conn.close()
+
+
+@app.get("/api/admin/unit-videos/progress")
+def admin_unit_video_progress(authorization: Optional[str] = Header(None)):
+    """👀 塾長: 単元の動画を開いた生徒の一覧 (新しく開いた順)。1 行 = 1 生徒 × 1 本。記録は 2026-11-30 のデプロイ以降だけ。"""
+    _verify_admin_required(authorization)
+    if not _ccp_ready():
+        return {"ok": True, "tracking_ready": False, "rows": []}
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT p.student_id, p.item_id, p.first_opened_at, p.last_opened_at, p.open_count, p.watched_sec, p.duration_sec, "
+                  "s.name, s.grade FROM class_content_progress p LEFT JOIN students s ON s.id = p.student_id "
+                  "WHERE p.kind = 'unit' ORDER BY p.last_opened_at DESC, p.id DESC LIMIT 2000")
+        rows = []
+        for r in c.fetchall():
+            k = _tg_code_key(r["item_id"])
+            if not k:
+                continue
+            rows.append({"student_id": r["student_id"], "name": r["name"] or "", "grade": r["grade"] or "",
+                         "key": k, "label": TG_VIDEO_BY_KEY[k]["label"], "kind": TG_VIDEO_BY_KEY[k]["kind"],
+                         "first_opened_at": _utc_iso_or_none(r["first_opened_at"]), "last_opened_at": _utc_iso_or_none(r["last_opened_at"]),
+                         "open_count": int(r["open_count"] or 0), "watched_pct": _ccp_pct(r["watched_sec"], r["duration_sec"])})
+        return {"ok": True, "tracking_ready": True, "rows": rows}
+    finally:
+        conn.close()
 
 
 @app.get("/api/student/class/sapuri")

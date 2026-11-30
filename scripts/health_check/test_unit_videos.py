@@ -260,6 +260,39 @@ def main():
     r = client.get(f"/api/student/weakness-top3?student_id={sid_b}&pool=chugaku", headers={"Authorization": "Bearer " + student_token(mod, sid_b)})
     check("中学プールには付けない", all("unit_videos" not in w for w in (r.json() or {}).get("weaknesses") or []), r.text[:200])
 
+    print("\n[7] 開いた記録 (2026-11-30)")
+    check("鍵⇔番号が 61 本すべて往復する", all(mod._tg_code_key(mod._tg_key_code(v["key"])) == v["key"] for v in mod.TG_VIDEOS)
+          and len({mod._tg_key_code(v["key"]) for v in mod.TG_VIDEOS}) == len(mod.TG_VIDEOS))
+    mod._RATE_LIMIT_STORE.clear()
+    P = "/api/student/class/unit-videos/progress"
+    r = client.post(P, json={"key": "tg-exp-02", "event": "open"})
+    check("トークンなしは 401", r.status_code == 401, r.status_code)
+    r = client.post(P, json={"key": "tg-exp-99", "event": "open"}, headers=tok)
+    check("無い動画は 400", r.status_code == 400, r.status_code)
+    r = client.post(P, json={"key": "tg-exp-02", "event": "done"}, headers=tok)
+    check("open / watch 以外は 400", r.status_code == 400, r.status_code)
+    r = client.post(P, json={"key": "tg-exp-04", "event": "open"}, headers=tok)
+    check("URL の無い動画は 404", r.status_code == 404, r.status_code)
+    r = client.post(P, json={"key": "tg-exp-02", "event": "open"}, headers=tok)
+    check("開いたを残す", r.status_code == 200 and r.json().get("recorded") is True and r.json()["progress"]["opened"], r.text)
+    r = client.post(P, json={"key": "tg-exp-02", "event": "watch", "watched_sec": 300, "duration_sec": 600}, headers=tok)
+    check("見た位置で 50%", r.status_code == 200 and r.json()["progress"]["watched_pct"] == 50, r.text)
+    client.post(P, json={"key": "tg-exp-02", "event": "watch", "watched_sec": 100, "duration_sec": 600}, headers=tok)
+    imp = {"Authorization": "Bearer " + mod._sign_session_token(sid_b, token_type="impersonation")}
+    r = client.post(P, json={"key": "tg-prc-02-a", "event": "open"}, headers=imp)
+    check("塾長の確認入室は残さない", r.status_code == 200 and r.json().get("recorded") is False, r.text)
+    r = client.post("/api/student/class/progress", json={"kind": "unit", "item_id": 1002, "event": "open"}, headers=tok)
+    check("補強の口では unit を受けない", r.status_code in (400, 403), r.status_code)
+    r = client.get("/api/admin/unit-videos/progress")
+    check("塾長の一覧: 認証なしは 401/403", r.status_code in (401, 403), r.status_code)
+    r = client.get("/api/admin/unit-videos/progress", headers=adm)
+    rows = (r.json() or {}).get("rows") or []
+    check("塾長の一覧: 1 行・下がらない最大位置 50%・開いた 1 回",
+          r.status_code == 200 and len(rows) == 1 and rows[0]["student_id"] == sid and rows[0]["key"] == "tg-exp-02"
+          and rows[0]["watched_pct"] == 50 and rows[0]["open_count"] == 1, rows)
+    r = client.get("/api/admin/class/progress", params={"class_label": sorted(mod._TIMETABLE_LABELS)[0]}, headers=adm)
+    check("クラスの補強の一覧に単元の動画は混ざらない", r.status_code == 200 and all(it["kind"] in ("file", "video") for it in r.json().get("items", [])), r.text[:200])
+
     print("\n[6] 画面")
     cls = open(os.path.join(REPO, "class.html"), encoding="utf-8").read()
     mp = open(os.path.join(REPO, "mypage.html"), encoding="utf-8").read()
@@ -270,6 +303,10 @@ def main():
     check("mypage.html: TOP3 に unit_videos の行", "w.unit_videos" in mp and "${unitVideoRow}" in mp)
     check("ceo.html: メニューのボタンと欄", 'data-hub-target="unitVideosSection"' in ceo and 'id="unitVideosSection"' in ceo
           and "/api/admin/unit-videos/bulk" in ceo)
+    check("class.html: その場で再生して記録", "wireUnitVideos(box);" in cls and "/api/student/class/unit-videos/progress" in cls
+          and "trackVideo(pl, key," in cls)
+    check("mypage.html: 押したら開いたを送る", "uv-top3-link" in mp and "/api/student/class/unit-videos/progress" in mp)
+    check("ceo.html: 開いた生徒の一覧", 'id="uvProgBtn"' in ceo and "/api/admin/unit-videos/progress" in ceo)
 
     print()
     if FAILURES:

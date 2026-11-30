@@ -1858,7 +1858,8 @@
             const uvLinks = (Array.isArray(w.unit_videos) ? w.unit_videos : []).map(v => {
               const id = String((v && v.youtube_id) || '');
               if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return '';
-              return `<a href="https://youtu.be/${encodeURIComponent(id)}" target="_blank" rel="noopener" style="display:block;padding:0.35rem 0.6rem;margin-top:0.25rem;background:rgba(52,211,153,0.10);border:1px solid rgba(52,211,153,0.35);border-radius:8px;color:#a7f3d0;font-size:0.8rem;font-weight:700;text-decoration:none;line-height:1.45;">${v.kind === 'explain' ? '📘' : '✏️'} ${escapeHTML(v.label || '')}</a>`;
+              const uvKey = /^[a-z0-9-]{1,20}$/.test(String((v && v.key) || '')) ? String(v.key) : '';
+              return `<a href="https://youtu.be/${encodeURIComponent(id)}" target="_blank" rel="noopener" class="uv-top3-link" data-uvkey="${escapeHTML(uvKey)}" style="display:block;padding:0.35rem 0.6rem;margin-top:0.25rem;background:rgba(52,211,153,0.10);border:1px solid rgba(52,211,153,0.35);border-radius:8px;color:#a7f3d0;font-size:0.8rem;font-weight:700;text-decoration:none;line-height:1.45;">${v.kind === 'explain' ? '📘' : '✏️'} ${escapeHTML(v.label || '')}</a>`;
             }).filter(Boolean);
             const unitVideoRow = uvLinks.length
               ? `<div style="margin-top:0.4rem;"><div style="font-size:0.78rem;color:#6ee7b7;font-weight:700;">🎬 正解率が80%に届いていません。この単元の動画で見直しましょう:</div>${uvLinks.join('')}</div>` : '';
@@ -1916,6 +1917,21 @@
           fetchAndRender();
         });
       }
+
+      // 👀 2026-11-30 単元の動画を押したら「開いた」を残す (YouTube は別タブ・見た位置は通塾生アプリでだけ取れる)。
+      //   リンクの動きは止めない (keepalive で送りっぱなし・失敗は黙る)。塾長の確認入室はサーバが残さない。
+      list.addEventListener('click', function(ev) {
+        const a = ev.target.closest('a.uv-top3-link');
+        const key = a && a.getAttribute('data-uvkey');
+        if (!key) return;
+        try {
+          const tk = localStorage.getItem('ai_juku_session_token') || '';
+          if (!tk) return;
+          fetch(`${API_BASE}/api/student/class/unit-videos/progress`, { method: 'POST', keepalive: true,
+            headers: { 'Authorization': 'Bearer ' + tk, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ key: key, event: 'open' }) }).catch(() => {});
+        } catch (e) {}
+      });
 
       // 📈 Task 2 (2026-05-13): 進捗グラフ展開ボタン (click ハンドラ 委任)
       list.addEventListener('click', async function(ev) {
