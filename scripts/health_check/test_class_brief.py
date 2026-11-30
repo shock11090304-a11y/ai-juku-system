@@ -188,7 +188,7 @@ def build_fixtures(mod):
               course="kokuritsu_nankan", last_login=None)                                                  # 一度もログインなし
     f.student("C", "架空 三子", labels=[L1], grade="中3", last_login="2026-09-10 03:00:00")                 # 39 日前
     f.student("D", "架空 四郎", labels=[L2], grade="高1", last_login="2026-10-09 01:00:00")
-    f.student("E", "架空 五子", labels=[L2], grade="高2", trial="2026-11-30 00:00:00", last_login="2026-10-18 01:00:00")  # AI 体験中
+    f.student("E", "架空 五子", labels=[L2], grade="高2", trial=(datetime.datetime.utcnow() + datetime.timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"), last_login="2026-10-18 01:00:00")  # AI 体験中 (期限は今から30日後。日付の直書きは 11-30 に期限切れで落ちた)
     f.student("F", "架空 合成", labels=[L2], email="brief-f@synthetic-monitor.example")
     f.student("G", "テスト 太郎", labels=[L2])
     f.student("H", "架空 退会", labels=[L2], status="canceled")
