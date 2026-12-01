@@ -2,7 +2,7 @@
 """🏛 国公立大学 過去問 解説動画 (/api/kk/checkout・共通テスト過去問と同じ表 kt_purchases・視聴ページ) の回帰テスト (2026-11-28)。
 in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネットワーク不要)。共通テスト過去問 (test_kt_kakomon_course.py) と同じ形。
 
-  A. 料金: 3 年そろった組は 3 年セット 4,800 円だけ・1 年分しかない組は 1 年分 1,980 円・確認待ちの組 (KK_HOLD) は売らない
+  A. 料金: 3 年そろった組は 3 年セット 4,800 円だけ・1 年分しかない組は 1 年分 1,980 円・確認待ちの組 (KK_HOLD・12-01 から空) は売らない
   B. 決済の入口: KK_SALES_FROM までは閉じている・開いたら Stripe へ 303 (明細・metadata・戻り先 kokkoritsu)・共通テストの商品は買えない
      (逆に /api/kt/checkout で国公立の商品も買えない)・エラー画面の題は「国公立大学 過去問 解説動画」
   C. 記録: kt_purchases に 1 行 (セットは 3 年度に展開)・案内メールは国公立の名前・配信日の文は出さない・すぐ見られる本数
@@ -111,14 +111,14 @@ def main():
           sets == ["kk-todai-suri-set3", "kk-kyodai-suri-set3", "kk-handai-suri-set3", "kk-kyudai-suri-set3", "kk-tohoku-suri-set3",
                    "kk-meidai-suri-set3", "kk-kyodai-subun-set3", "kk-handai-subun-set3", "kk-tohoku-subun-set3"]
           and all(KP[k]["price"] == 4800 and KP[k]["keys"] == [k[:-5] + f"-{y}" for y in (2026, 2025, 2024)] for k in sets), sets)
-    check("A2. 1 年分は 2026 年度だけの 5 組 (京大 物理・化学・日本史・世界史・英語 。国語は確認待ちで売らない)・各 1,980 円",
-          singles == ["kk-kyodai-butsuri-2026", "kk-kyodai-kagaku-2026", "kk-kyodai-nihonshi-2026", "kk-kyodai-sekaishi-2026", "kk-kyodai-eigo-2026"]
+    check("A2. 1 年分は 2026 年度だけの 6 組 (京大 物理・化学・日本史・世界史・英語・国語)・各 1,980 円",
+          singles == ["kk-kyodai-butsuri-2026", "kk-kyodai-kagaku-2026", "kk-kyodai-nihonshi-2026", "kk-kyodai-sekaishi-2026", "kk-kyodai-eigo-2026", "kk-kyodai-kokugo-2026"]
           and all(KP[k]["price"] == 1980 for k in singles), singles)
     check("A3. 3 年セットの組は 1 年分をバラで売らない (表には on_sale=False で残す・入口では unknown)",
           KP["kk-kyodai-suri-2026"].get("on_sale") is False and KP["kk-todai-suri-2024"].get("on_sale") is False
           and mod._kt_plan(["kk-kyodai-suri-2026"], family="kk")["unknown"] == ["kk-kyodai-suri-2026"])
-    check("A4. 国語は講座 (動画の登録先) はあるが売らない (on_sale=False)", "kk-kyodai-kokugo-2026" in KC
-          and KP["kk-kyodai-kokugo-2026"].get("on_sale") is False and mod._kt_plan(["kk-kyodai-kokugo-2026"], family="kk")["unknown"])
+    check("A4. 国語も 1 年分を売る (12-01 KK_HOLD を空に)", "kk-kyodai-kokugo-2026" in KC and mod.KK_HOLD == set()
+          and KP["kk-kyodai-kokugo-2026"].get("on_sale") is True and mod._kt_plan(["kk-kyodai-kokugo-2026"], family="kk")["parts"] == ["kk-kyodai-kokugo-2026"])
     check("A5. 講座 33 (数学 9 組×3 年 27＋2026 年度だけの 6 組 6)・配信日なし・名前", len(KC) == 27 + 6 and all(v["delivery"] is None for v in KC.values())
           and KC["kk-todai-suri-2025"]["name"] == "国公立大学 過去問 東京大学 数学（理科） 2025年度"
           and KC["kk-kyodai-subun-2026"]["name"] == "国公立大学 過去問 京都大学 数学（文系） 2026年度", len(KC))
@@ -174,8 +174,7 @@ def main():
     rb = post({"items": "kt-r-2026", "email": "a@example.invalid"})
     check("B5. 国公立の入口で共通テストの商品は 400 (題・戻り先は国公立)", rb.status_code == 400 and "講座の指定" in rb.text
           and "国公立大学 過去問 解説動画" in rb.text and "kokkoritsu.html" in rb.text and "共通テスト" not in rb.text, rb.text[:300])
-    rk = post({"items": "kk-kyodai-kokugo-2026", "email": "a@example.invalid"})
-    check("B6. 確認待ちの国語は買えない (400)", rk.status_code == 400 and "講座の指定" in rk.text)
+    check("B6. 国語は入口で講座として受け付ける (unknown にならない)", not mod._kt_plan(["kk-kyodai-kokugo-2026"], family="kk")["unknown"])
     rt = post({"items": "kk-kyodai-subun-2026", "email": "a@example.invalid"}, path="/api/kt/checkout")
     check("B7. 共通テストの入口で国公立の商品は 400 (共通テストの題のまま)", rt.status_code == 400 and "共通テスト過去問 解説動画" in rt.text and "kakomon.html" in rt.text, rt.text[:300])
     check("B8. だめなときは決済画面を作らない", len(fake.created) == n0)

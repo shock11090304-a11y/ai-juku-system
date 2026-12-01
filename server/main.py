@@ -60373,7 +60373,7 @@ KK_GROUPS = {
     "kk-kyodai-butsuri": (2026,), "kk-kyodai-kagaku": (2026,), "kk-kyodai-nihonshi": (2026,), "kk-kyodai-sekaishi": (2026,),
     "kk-kyodai-eigo": (2026,), "kk-kyodai-kokugo": (2026,),
 }
-KK_HOLD = {"kk-kyodai-kokugo"}   # 11-28 時点で塾長確認ページが「確認待ち」(id 355〜357)。OK になったら外す
+KK_HOLD = set()   # 12-01 京大国語の3本が塾長確認ページで OK (id 355・505・506)・塾長「国語も売れるようにして」で外した
 # 講座ごとの回 (大問の番号, 題)。視聴ページで、まだ登録していない回を「準備中」と出すのに使う (動画は CEO で順に登録する)
 KK_EPISODES = {
     'kk-handai-subun-2026': [(1, '第1問 対数をとる漸化式'), (2, '第2問 空間ベクトルと最小値（理系第2問と共通）'), (3, '第3問 積分で定めた3次関数の最小値')],
