@@ -28,7 +28,7 @@ const R = [];
 const ok = (label, cond, detail) => { R.push((cond ? '✅ ' : '❌ ') + label + (cond ? '' : ' — ' + JSON.stringify(detail))); };
 ok('Stripe 入金 (全角) はノイズ', isNoise('TRILLION ストライプジャパン（カ') === true);
 ok('Stripe 入金 (半角カナ) もノイズ', isNoise('TRILLION ｽﾄﾗｲﾌﾟｼﾞｬﾊﾟﾝ(ｶ') === true);
-ok('普通の振込人はノイズでない', isNoise('ヤマダ ハナコ') === false && isNoise('センダ ヒサコ 塾') === false);
+ok('普通の振込人はノイズでない', isNoise('ヤマダ ハナコ') === false && isNoise('サトウ タロウ 塾') === false);
 ok('末尾の「塾」を無視して正規化', normalizeName('ヤマダ ハナコ 塾') === normalizeName('ヤマダハナコ'));
 const m1 = matchPayer('ヤマダ ハナコ 塾', 8850);
 ok('学習済の振込人名 + 末尾「塾」でも learned 100', m1.length && m1[0].confidence === 'learned' && m1[0].studentId === 5, m1);
