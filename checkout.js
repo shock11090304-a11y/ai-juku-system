@@ -444,7 +444,7 @@ document.getElementById('checkoutForm').addEventListener('submit', async (e) => 
     }
     // 🚨 2026-05-07 致命修正: student_addon は trial-checkout (無料体験) ではなく
     // /api/stripe/checkout (即課金 ¥5,000/月) に流す。これまで student_addon 選択しても
-    // 無料体験ループに陥り、本契約に至れない致命バグ (塾長指摘・森澤さん事故時)。
+    // 無料体験ループに陥り、本契約に至れない致命バグ (塾長指摘・実際の事故時)。
     // 体験中の trial student (signupData.student_id) は維持されるので学習履歴は継承される。
     // 🚀 2026-05-29 塾長指示: 体験をスキップして即時本契約で始める第2導線。
     //   #immediateBtn が window.__skipTrialImmediate=true を立てて submit すると

@@ -3003,7 +3003,7 @@ function _flushPendingMathWhenReady() {
     }
   }, 500);
 }
-// 🔢 2026-07-14 小川くん事例の恒久対策: AI が区切り (\( \) / $ $) を付け忘れて「生」で書いた
+// 🔢 2026-07-14 ある生徒の事例の恒久対策: AI が区切り (\( \) / $ $) を付け忘れて「生」で書いた
 //   数式 — 不等号 (≥≦≠…) の素 Unicode や裸の LaTeX コマンド (\geq \dfrac…) — を KaTeX が拾えず
 //   「\geq」やフォント未収録の記号がそのまま表示されるのを防ぐ。DOM を歩いて code/pre/.katex と
 //   既に区切り済みの text node を避けつつ、生の数式片を $...$ で包んで renderMathInElement に載せる。
@@ -3082,7 +3082,7 @@ function renderMathInNode(el) {
     // 生の数式片 (\geq や ≧ 等・区切り忘れ) を $...$ で包んでから KaTeX 組版に載せる
     try { _wrapBareMath(el); } catch (e) { console.warn('wrapBareMath failed:', e); }
     window.renderMathInElement(el, {
-      // 🔢 2026-06-04 石井くん事例の文字化け修正: AI チューターは単一 $...$ で数式を返すが
+      // 🔢 2026-06-04 ある生徒の事例の文字化け修正: AI チューターは単一 $...$ で数式を返すが
       //   従来 delimiter は $$ / \( / \[ のみで単一 $ を拾えず生表示されていた。
       //   ai-tutor-photo.html と同じ構成に統一 ($$ を $ より先に並べて display math を優先マッチ)。
       delimiters: [

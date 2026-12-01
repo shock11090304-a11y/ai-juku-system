@@ -685,13 +685,13 @@ def _handle_ledger(handler, params):
 # 保護者が登録フォームを開始 (= Stripe Customer 作成) したがカード入力を完了せず reg:completed に
 # 昇格していない層 = 月謝アプリに一切出ない「隠れ離脱」。register-subscribe.py が書く reg:pending
 # (7日 TTL) と reg:index を読むだけの read-only 集計。書き込み・課金は一切しない。
-# 同一 (email, 生徒) の再試行は最新1件に畳み、試行回数 (attempts) を添える (上村 4回等のノイズ抑制)。
+# 同一 (email, 生徒) の再試行は最新1件に畳み、試行回数 (attempts) を添える (同じ人の4回の再試行などのノイズ抑制)。
 _PENDING_TTL_SEC = 604800  # register-subscribe.py の reg:pending EX と一致 (7日)
 
 
 def _norm_name(s):
     """氏名の重複判定キー用の正規化: 空白 (半角/全角 U+3000/タブ) を全除去。
-    「上村　琥珀」(全角空白) と「上村琥珀」を同一生徒として畳むため。str.split() は
+    「山田　太郎」(全角空白) と「山田太郎」を同一生徒として畳むため。str.split() は
     全角空白も whitespace として扱う ('\\u3000'.isspace() is True)。表示名には使わない。"""
     return "".join((s or "").split())
 

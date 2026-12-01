@@ -196,7 +196,7 @@
         if (data.student.entitled === false) {
           // 🛡️ [影dup統合 2026-07-15] 重複統合で退役した旧アカウントの残留セッション:
           //   継続登録(課金)画面ではなく再ログインへ流す。本人の正アカウントは別に生きているため、
-          //   upgrade.html を出すと退役アカウントへの誤課金事故になり得る (太田/阿井さんで実発生)。
+          //   upgrade.html を出すと退役アカウントへの誤課金事故になり得る (実例あり)。
           //   再ログインすれば email/student_email 照合で正アカウントに入れる。
           if (data.student.account_merged === true) {
             clearSession();
