@@ -2057,7 +2057,7 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals(referred_id);
 
     -- 🎫 招待コード (短い文字列・URL に焼かない方式)
-    -- 2026-05-07: URL 焼き込み方式は塾長 typo で email 不一致 → 顧客失敗の事故あり (森澤さん)
+    -- 2026-05-07: URL 焼き込み方式は塾長 typo で email 不一致 → 顧客失敗の事故あり
     -- → 短い code (AJK-XXXXXXXX) を発行し、checkout.html の入力欄に貼ってもらう運用に切替
     -- code は server で DB lookup → email/expires/kind を解決 (typo 不可・iab 安全)
     -- 🎯 合格可能性スコア (旧称: AI 合格判定・塾長指示 2026-05-26): 学習データから SQL 決定論で算出
@@ -19318,7 +19318,7 @@ def public_verify_invite(token: str):
 
 
 # 🎫 招待コード (短い文字列・DB lookup 方式) 生成 endpoint
-# 2026-05-07: URL 焼き込み方式は塾長 typo で email mismatch → 顧客失敗事故あり (森澤さん)
+# 2026-05-07: URL 焼き込み方式は塾長 typo で email mismatch → 顧客失敗事故あり
 # → 短い code (AJK-XXXXXXXX) を発行・顧客は checkout/upgrade で入力、server で DB lookup
 @app.post("/api/admin/marketing/generate-invite-code")
 async def admin_generate_invite_code(
@@ -25074,7 +25074,7 @@ def admin_students_send_login_link(payload: dict, authorization: Optional[str] =
                 magic_url=magic_url,
                 otp_code=otp_code,
                 is_welcome=True,
-                # キャリアメール + LINE 連携済 なら強制で LINE も併用 (足立えみ ezweb 等)
+                # キャリアメール + LINE 連携済 なら強制で LINE も併用 (ezweb の実例あり)
                 force_line=bool(s.get("line_user_id")) and _is_carrier_email(s.get("email") or ""),
             )
         except Exception as e:
@@ -26560,7 +26560,7 @@ def admin_student_delete(student_id: int, payload: StudentDeleteRequest,
             "stripe_subscription_id": student["stripe_subscription_id"],
             "related_counts": related_counts,
             # 🔗 2026-11-26 塾長「入れて」: 消した生徒が LINE 連携していたか (真偽値だけ・userId は残さない)。
-            #   削除で line_user_id ごと消えるため、作り直しで連携が消えた生徒を後から探せなかった (西嶋さんの件)。
+            #   削除で line_user_id ごと消えるため、作り直しで連携が消えた生徒を後から探せなかった (実例あり)。
             "line_linked": bool(student["line_user_id"]),
         }
 
@@ -26646,7 +26646,7 @@ def admin_student_delete(student_id: int, payload: StudentDeleteRequest,
             deleted_counts["messages"] = -1
         # course_applications: 監査保存のため student_id を NULL にして履歴は残す
         # 🛡️ 2026-05-19 fix (defense in depth): email も anonymize して再申込時の重複 hit を防止
-        # 小川碧斗事例: 削除後の再申込で「メールアドレス登録済み」現象。
+        # 再申込の実例: 削除後の再申込で「メールアドレス登録済み」現象。
         # POST /api/course-applications 側の student_id IS NOT NULL 条件追加と併せて二重防御。
         try:
             c.execute(
@@ -31920,7 +31920,7 @@ def auth_me(authorization: Optional[str] = Header(None)):
             _conn.close()
         if not _row:
             raise HTTPException(status_code=401, detail="Unauthorized")
-        # 🛡️ [影dup統合 2026-07-15] 統合で退役したアカウント (email='retired.…' 規約 = 太田/阿井/新田統合時の
+        # 🛡️ [影dup統合 2026-07-15] 統合で退役したアカウント (email='retired.…' 規約 = 重複アカウント3名の統合時の
         #   email解放形式) の残留セッションは「継続登録」に誘導してはいけない — 本人の正アカウントは別に
         #   生きており、upgrade.html で課金させると退役アカウントへの誤課金事故になる。
         #   auth-guard は account_merged=true を見て継続登録でなく再ログインへ流す。
@@ -32327,7 +32327,7 @@ def _normalize_person_name(name) -> str:
 
 def _normalize_email(email) -> str:
     """メールアドレスの照合用正規化: NFKC (全角英数→半角) → 前後の空白除去 → 小文字。
-    2026-09-07: スマホの日本語入力のまま先頭だけ全角 (ｍaiko…) で登録された塾生アプリ申込が、入塾申込フォームの
+    2026-09-07: スマホの日本語入力のまま先頭だけ全角 (例: ｍail…) で登録された塾生アプリ申込が、入塾申込フォームの
     同じアドレスと別物扱いになり、そのまま承認すると届かないアドレスへ案内が出るところだった。"""
     import unicodedata
     try:
@@ -38843,7 +38843,7 @@ def cron_dormant_reengage(x_cron_secret: str = Header(None), dry_run: bool = Fal
     対象: status IN (trial,paid) / email あり / last_login_at が [now-MAX, now-MIN) (=MIN日以上MAX日以内の休眠) /
       ai_disabled=0 (塾生アプリ専用は AI 再活性ナッジ不適で除外) / 合成監視除外 /
       直近MIN日に question_attempts・ai_tutor_solve_log・study_logs が1件も無い(真の休眠)。
-      ★集客funnelと異なり course=kokuritsu_nankan(本科)も対象(学習リマインドの性質・久保田型の休眠本科生を拾う)。
+      ★集客funnelと異なり course=kokuritsu_nankan(本科)も対象(学習リマインドの性質・長く休眠している本科生を拾う)。
     頻度制御(しつこくしない): notifications template='dormant_reengage' success=1 が COOLDOWN 日以内にあれば skip、
       かつ生涯送信数が LIFETIME_MAX 未満のみ(=最大 LIFETIME_MAX 回で自動停止)。dedup は SQL 側=CAP starvation 無し。
     ★家庭向け自動メールのため既定OFF(DORMANT_REENGAGE_ENABLED)。dry_run=True は ENABLED に関わらず preview のみ・無送信。
@@ -40950,7 +40950,7 @@ def ai_proxy(payload: AIProxyRequest, request: Request, authorization: Optional[
         except Exception as e:
             # 🚨 2026-05-07: Gemini 失敗時は Anthropic に自動 fallback
             # memory 「AI never-fail 原則」: Gemini quota (429) 等で 503 を顧客に返さない
-            # 顧客 (森澤さん級の決済前段階) で AI 計画生成が止まると致命的に機会損失
+            # 顧客 (決済前の段階) で AI 計画生成が止まると致命的に機会損失
             err_str = f"{type(e).__name__}: {str(e)[:200]}"
             err_lower = err_str.lower()
             # quota 系 429 を circuit breaker でカウント (5 分窓で 3 回 → 30 分 skip)
@@ -56866,7 +56866,7 @@ def _require_tsujuku_student(student: Optional[dict]) -> None:
 # 🏠 [塾生アプリ home 判定 2026-06-27] owner方針: 「塾生アプリ登録→塾生アプリ / それ以外→AI管理」。
 #   ★当初は course=kokuritsu_nankan(=国公立難関大学コース)を「通塾生」とみなして塾生アプリに送ったが、
 #     これは AI機能付きコースなので、難関コースのAI利用者まで mypage から締め出す事故になった
-#     (2026-06-27 高野さん他11/14名がAI利用者と判明)。→ 判定を course/plan ではなく登録経路に変更。
+#     (2026-06-27 ある生徒ほか11/14名がAI利用者と判明)。→ 判定を course/plan ではなく登録経路に変更。
 # 🏫 [2026-07-15] 塾生アプリ生の判定SQL (単一ソース)。_is_juku_app_student (ログイン/feed) /
 #   admin_stats のロスター分離 / _study_log_dashboard_students の除外集合の3箇所で共用。
 #   条件の意味 (created_at 比較 / ai_disabled 分岐) は _is_juku_app_student の docstring を参照。
@@ -56882,7 +56882,7 @@ def _is_juku_app_student(student_id) -> bool:
     (juku-register・referrer='塾生アプリ')から自己登録した純粋な通塾生」か。
     ★course=kokuritsu_nankan は『国公立難関大学コース』=AI機能付き(学習記録/ドリル/カリキュラム)。
       既存の難関コース生は course=kokuritsu_nankan でも AI を使うので、course だけで判定すると
-      AI利用者を mypage から締め出す事故になる(2026-06-27 高野さん他11名で発覚)。
+      AI利用者を mypage から締め出す事故になる(2026-06-27 ある生徒ほか11名で発覚)。
       → 判定は course/plan ではなく『登録経路 referrer=塾生アプリ』にする = 自己登録の通塾生のみ。
       既存のAI生(referrer≠塾生アプリ)は全員 AI管理(mypage)のまま据え置き。
     ★[2026-07-15 影乗っ取り事故] 塾生アプリ申込が「既存のAI生」に合流した場合 (承認の既存生徒検索が
@@ -66624,7 +66624,7 @@ def public_course_application(payload: CourseApplicationRequest, request: Reques
     name = _sanitize_text(payload.name, 100)
     if not name:
         raise HTTPException(status_code=400, detail="お名前は必須です")
-    email_lower = _normalize_email(payload.email)   # 全角英数は半角に (スマホ入力の「ｍaiko…」対策)
+    email_lower = _normalize_email(payload.email)   # 全角英数は半角に (スマホ入力の「ｍail…」対策)
     if not email_lower or "@" not in email_lower:
         raise HTTPException(status_code=400, detail="有効なメールアドレスを入力してください")
     grade = _sanitize_text(payload.grade, 30)
@@ -66648,7 +66648,7 @@ def public_course_application(payload: CourseApplicationRequest, request: Reques
         c = conn.cursor()
         # 同 email で 'pending' or 'approved' の申込が既にあれば 409 (重複防止)
         # 🛡️ 2026-05-19 fix: 削除済み生徒 (student_id=NULL = anonymized) は重複扱いしない
-        # 小川碧斗事例: 削除後の再申込で「メールアドレス登録済み」と弾かれる現象を修正。
+        # 再申込の実例: 削除後の再申込で「メールアドレス登録済み」と弾かれる現象を修正。
         # student_id IS NOT NULL を重複条件に追加し、削除済み生徒の古い申込は無視する。
         #
         # 🛡️ 2026-08-05 fix: 上の条件だけだと **承認前の二重申込が素通りする**。
@@ -66997,7 +66997,7 @@ def admin_approve_course_application(app_id: int, payload: CourseApplicationAppr
 
         # 既存生徒検索 → なければ trial として新規作成
         # 🛡️ [影dup根絶 2026-07-15] email(親) だけでなく「確認済みの student_email(子)」でも既存生徒に
-        #   合流させる。太田/阿井/新田さん(6/28-29) は既存AI生が自分のメール(=students.student_email)で
+        #   合流させる。3名の実例(6/28-29) は既存AI生が自分のメール(=students.student_email)で
         #   塾生アプリに自己登録 → 別アカウントが新規作成され、ログイン照合 (email 完全一致が
         #   student_email 一致より優先・main.py request_magic_link) が新アカウントを掴んで
         #   本来の AI 管理に入れなくなった(影乗っ取り)。優先順位はログインと同じ email 一致優先。
