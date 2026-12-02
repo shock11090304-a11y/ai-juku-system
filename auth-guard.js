@@ -100,12 +100,64 @@
     window.location.replace('login.html' + (params.toString() ? '?' + params.toString() : ''));
   }
 
+  // 🍪 2026-12-02 Safari の「すべての Cookie をブロック」などで端末に保存できないと、localStorage に
+  //   触れただけで SecurityError になり、ページの読み込みが止まっていた (JS エラー通知 10件/5分・
+  //   iPhone 1台)。読むだけで確かめる (書き込みで確かめると、保存がいっぱいの端末を誤って締め出す)。
+  function storageUsable() {
+    try {
+      localStorage.getItem(SESSION_TOKEN_KEY);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // 保存できない端末では、ログインへ送っても同じところで止まる (login.html も保存を使う) ため、
+  // その場で設定の直し方を出し、ページの残りの読み込み (保存を使う各スクリプト) を止める。
+  function showStorageBlockedGuide() {
+    try { window.stop(); } catch (_e) {}
+    var html = '<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+      + '<title>ブラウザの設定をご確認ください | トリリオン英語塾</title></head>'
+      + '<body style="margin:0;background:#f6f7fb;font-family:-apple-system,BlinkMacSystemFont,\'Hiragino Sans\',sans-serif;color:#1d2440;">'
+      + '<div style="max-width:560px;margin:0 auto;padding:32px 20px;line-height:1.8;">'
+      + '<h1 style="font-size:20px;margin:0 0 16px;">ブラウザの設定で、ログインできない状態になっています</h1>'
+      + '<p style="margin:0 0 16px;">このブラウザは、ログインの情報を保存しない設定になっています。設定を変えると、ログインできるようになります。</p>'
+      + '<div style="background:#fff;border-radius:12px;padding:16px 18px;margin:0 0 16px;">'
+      + '<p style="margin:0 0 8px;font-weight:bold;">iPhone・iPad（Safari）の場合</p>'
+      + '<ol style="margin:0;padding-left:1.4em;">'
+      + '<li>「設定」アプリ →「アプリ」→「Safari」を開く（iOS 17 以前は「設定」→「Safari」）</li>'
+      + '<li>画面を下へ進み、「プライバシーとセキュリティ」の中の「すべての Cookie をブロック」をオフにする</li>'
+      + '<li>このページを開き直す</li>'
+      + '</ol></div>'
+      + '<div style="background:#fff;border-radius:12px;padding:16px 18px;margin:0 0 16px;">'
+      + '<p style="margin:0 0 8px;font-weight:bold;">LINE から開いた場合</p>'
+      + '<p style="margin:0;">右上（または右下）のメニューから「Safari で開く」「ブラウザで開く」を選んでください。</p>'
+      + '</div>'
+      + '<div style="background:#fff;border-radius:12px;padding:16px 18px;margin:0 0 16px;">'
+      + '<p style="margin:0 0 8px;font-weight:bold;">Android・パソコンの場合</p>'
+      + '<p style="margin:0;">ブラウザの設定で、このサイトの Cookie とサイトデータを許可してください。</p>'
+      + '</div>'
+      + '<p style="margin:0;font-size:14px;color:#5e6478;">それでも開けないときは、公式LINE でお知らせください。</p>'
+      + '</div></body>';
+    var paint = function () {
+      try { document.documentElement.innerHTML = html; } catch (_e) {}
+    };
+    paint();
+    // 読み込みの途中で書き換えたときに、あとから body が足されて上書きされないよう、もう一度描く
+    try { document.addEventListener('DOMContentLoaded', paint); } catch (_e) {}
+  }
+
   function getSessionToken() {
-    return localStorage.getItem(SESSION_TOKEN_KEY);
+    try {
+      return localStorage.getItem(SESSION_TOKEN_KEY);
+    } catch (e) {
+      return null;
+    }
   }
 
   function isLocalExpired() {
-    const exp = parseInt(localStorage.getItem(SESSION_EXPIRES_KEY) || '0', 10);
+    let exp = 0;
+    try { exp = parseInt(localStorage.getItem(SESSION_EXPIRES_KEY) || '0', 10); } catch (e) { exp = 0; }
     if (!exp) return true;
     return Math.floor(Date.now() / 1000) >= exp;
   }
@@ -161,6 +213,10 @@
       const _pm = new URLSearchParams(window.location.search).get('preview_mode');
       if (_pm === 'chugaku' || _pm === 'shougaku' || _pm === 'kosei') return;
     } catch (_e) { /* URL 解析失敗時は通常の認証フローへ */ }
+    if (!storageUsable()) {
+      showStorageBlockedGuide();
+      return;
+    }
     const token = getSessionToken();
     if (!token || isLocalExpired()) {
       redirectToLogin('no_session');
@@ -226,8 +282,10 @@
   window.AuthGuard = {
     getToken: getSessionToken,
     getStudent: () => {
-      const raw = localStorage.getItem(SESSION_STUDENT_KEY);
-      try { return raw ? JSON.parse(raw) : null; } catch { return null; }
+      try {
+        const raw = localStorage.getItem(SESSION_STUDENT_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch { return null; }
     },
     authFetch,
     logout,
