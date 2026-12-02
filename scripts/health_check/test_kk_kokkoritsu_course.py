@@ -107,10 +107,10 @@ def main():
     KC = {k: v for k, v in mod.KT_COURSES.items() if k.startswith("kk-")}
     sets = [k for k in KP if k.endswith("-set3")]
     singles = [k for k in KP if not k.endswith("-set3") and KP[k].get("on_sale", True)]
-    check("A1. 3 年セットは数学の 9 組 (理系 東大・京大・阪大・九大・東北大・名大／文系 京大・阪大・東北大)・各 4,800 円・中身は 2026〜2024",
+    check("A1. 3 年セットは数学の 9 組 (理系 東大・京大・阪大・九大・東北大・名大／文系 京大・阪大・東北大)・各 4,800 円＋東京外大 英語 2,980 円 (12-02)・中身は 2026〜2024",
           sets == ["kk-todai-suri-set3", "kk-kyodai-suri-set3", "kk-handai-suri-set3", "kk-kyudai-suri-set3", "kk-tohoku-suri-set3",
-                   "kk-meidai-suri-set3", "kk-kyodai-subun-set3", "kk-handai-subun-set3", "kk-tohoku-subun-set3"]
-          and all(KP[k]["price"] == 4800 and KP[k]["keys"] == [k[:-5] + f"-{y}" for y in (2026, 2025, 2024)] for k in sets), sets)
+                   "kk-meidai-suri-set3", "kk-kyodai-subun-set3", "kk-handai-subun-set3", "kk-tohoku-subun-set3", "kk-tufs-eigo-set3"]
+          and all(KP[k]["price"] == (2980 if k == "kk-tufs-eigo-set3" else 4800) and KP[k]["keys"] == [k[:-5] + f"-{y}" for y in (2026, 2025, 2024)] for k in sets), sets)
     check("A2. 1 年分は 2026 年度だけの 6 組 (京大 物理・化学・日本史・世界史・英語・国語)・各 1,980 円",
           singles == ["kk-kyodai-butsuri-2026", "kk-kyodai-kagaku-2026", "kk-kyodai-nihonshi-2026", "kk-kyodai-sekaishi-2026", "kk-kyodai-eigo-2026", "kk-kyodai-kokugo-2026"]
           and all(KP[k]["price"] == 1980 for k in singles), singles)
@@ -119,9 +119,10 @@ def main():
           and mod._kt_plan(["kk-kyodai-suri-2026"], family="kk")["unknown"] == ["kk-kyodai-suri-2026"])
     check("A4. 国語も 1 年分を売る (12-01 KK_HOLD を空に)", "kk-kyodai-kokugo-2026" in KC and mod.KK_HOLD == set()
           and KP["kk-kyodai-kokugo-2026"].get("on_sale") is True and mod._kt_plan(["kk-kyodai-kokugo-2026"], family="kk")["parts"] == ["kk-kyodai-kokugo-2026"])
-    check("A5. 講座 33 (数学 9 組×3 年 27＋2026 年度だけの 6 組 6)・配信日なし・名前", len(KC) == 27 + 6 and all(v["delivery"] is None for v in KC.values())
+    check("A5. 講座 36 (数学 9 組×3 年 27＋東京外大 英語 3 年 3＋2026 年度だけの 6 組 6)・配信日なし・名前", len(KC) == 27 + 3 + 6 and all(v["delivery"] is None for v in KC.values())
           and KC["kk-todai-suri-2025"]["name"] == "国公立大学 過去問 東京大学 数学（理科） 2025年度"
-          and KC["kk-kyodai-subun-2026"]["name"] == "国公立大学 過去問 京都大学 数学（文系） 2026年度", len(KC))
+          and KC["kk-kyodai-subun-2026"]["name"] == "国公立大学 過去問 京都大学 数学（文系） 2026年度"
+          and KC["kk-tufs-eigo-2024"]["name"] == "国公立大学 過去問 東京外国語大学 英語 2024年度", len(KC))
     check("A6. 講座キーは共通テスト・冬期講習・月額講座と重ならない", not (set(KC) & set(mod.COURSE_KEYS)) and not any(mod._winter_is_video_key(k) for k in KC)
           and not any(k.startswith("kt-") for k in KC))
     pl = mod._kt_plan(["kk-kyodai-suri-set3", "kk-kyodai-butsuri-2026", "kk-kyodai-suri-set3"], family="kk")
@@ -132,8 +133,8 @@ def main():
     pp = mod._kt_priced_parts(["kk-kyodai-suri-set3"], {"kk-kyodai-suri-2026"})
     check("A9. 1 年分を持つ人の 3 年セットは 1,980 円を差し引き (2,820 円)", pp[0]["price"] == 2820 and "2026年度分を差し引き" in pp[0]["name"], pp)
     kkc = {k for k in KC if k.startswith("kk-")}
-    check("A13. 回の表 (KK_EPISODES) は国公立の講座と同じ 33 講座・154 回", set(mod.KK_EPISODES) == kkc and len(kkc) == 33
-          and sum(len(v) for v in mod.KK_EPISODES.values()) == 154, (len(kkc), sum(len(v) for v in mod.KK_EPISODES.values())))
+    check("A13. 回の表 (KK_EPISODES) は国公立の講座と同じ 36 講座・163 回", set(mod.KK_EPISODES) == kkc and len(kkc) == 36
+          and sum(len(v) for v in mod.KK_EPISODES.values()) == 163, (len(kkc), sum(len(v) for v in mod.KK_EPISODES.values())))
     src = read("server/main.py")
     check("A14. 受付の初日の既定は 2026-11-28 (塾長「今日から」)", 'KK_SALES_FROM = os.getenv("KK_SALES_FROM", "2026-11-28")' in src)
     pp2 = mod._kt_priced_parts(["kk-kyodai-suri-set3"], {"kk-kyodai-suri-2026", "kk-kyodai-suri-2025"})

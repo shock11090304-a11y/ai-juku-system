@@ -60361,8 +60361,10 @@ KK_PAGE = "kokkoritsu"
 KK_SALES_FROM = os.getenv("KK_SALES_FROM", "2026-11-28").strip()
 KK_PRICE_YEAR = KT_PRICE_YEAR   # 1 年分 1,980 円 (共通テスト過去問の 1 年分と同じ・11-28 塾長)
 KK_PRICE_SET3 = 4800            # 1 大学・1 科目の 3 年セット (11-28 塾長)
+# 組ごとに 3 年セットの値段を変えるとき (無い組は KK_PRICE_SET3)。12-02 塾長「東京外大 英語は 3年セット 2,980円」(大問1・2・5設問2 の3本×3年・リスニングは扱わない)
+KK_PRICE_SET3_BY = {"kk-tufs-eigo": 2980}
 KK_SET_YEARS = (2026, 2025, 2024)
-KK_UNIVS = {"todai": "東京大学", "kyodai": "京都大学", "handai": "大阪大学", "kyudai": "九州大学", "tohoku": "東北大学", "meidai": "名古屋大学"}
+KK_UNIVS = {"todai": "東京大学", "kyodai": "京都大学", "handai": "大阪大学", "kyudai": "九州大学", "tohoku": "東北大学", "meidai": "名古屋大学", "tufs": "東京外国語大学"}
 KK_SUBJECTS = {"suri": "数学（理系）", "subun": "数学（文系）", "butsuri": "物理", "kagaku": "化学",
                "nihonshi": "日本史", "sekaishi": "世界史", "kokugo": "国語", "eigo": "英語"}
 # 組 → 動画がそろっている年度 (並び = 申込ページ・決済画面・視聴ページの並び)。東大の数学は「理科」の問題
@@ -60372,6 +60374,7 @@ KK_GROUPS = {
     "kk-kyodai-subun": (2026, 2025, 2024), "kk-handai-subun": (2026, 2025, 2024), "kk-tohoku-subun": (2026, 2025, 2024),
     "kk-kyodai-butsuri": (2026,), "kk-kyodai-kagaku": (2026,), "kk-kyodai-nihonshi": (2026,), "kk-kyodai-sekaishi": (2026,),
     "kk-kyodai-eigo": (2026,), "kk-kyodai-kokugo": (2026,),
+    "kk-tufs-eigo": (2026, 2025, 2024),   # 12-02 塾長「HPで販売して」・3年セット 2,980円 (KK_PRICE_SET3_BY)
 }
 KK_HOLD = set()   # 12-01 京大国語の3本が塾長確認ページで OK (id 355・505・506)・塾長「国語も売れるようにして」で外した
 # 講座ごとの回 (大問の番号, 題)。視聴ページで、まだ登録していない回を「準備中」と出すのに使う (動画は CEO で順に登録する)
@@ -60409,6 +60412,9 @@ KK_EPISODES = {
     'kk-meidai-suri-2025': [(1, '第1問 導関数の極限と最大値'), (2, '第2問 平方の差で表す整数の組'), (3, '第3問 回転する円と球の通過領域'), (4, '第4問 コインを裏返す確率')],
     'kk-tohoku-subun-2024': [(1, '第1問 放物線と接線で囲む面積（理系第1問と共通）'), (2, '第2問 75度の正接と方べきの定理'), (3, '第3問 対数の不等式と整数（理系第2問と共通）'), (4, '第4問 累乗の係数の漸化式と整数の組')],
     'kk-tohoku-subun-2025': [(1, '第1問 硬貨とさいころの反復試行（理系第1問と共通）'), (2, '第2問 対数で解く連立漸化式（理系第2問と共通）'), (3, '第3問 四面体と四角錐の体積比'), (4, '第4問 3次曲線と放物線の等しい面積')],
+    'kk-tufs-eigo-2026': [(1, '第1問 レーザーで見つかったマヤの都市（記述6問）'), (2, '第2問 最後の2頭のラッコ（語形を変える空所補充）'), (5, '第5問 設問2 グローバル化についての意見文')],
+    'kk-tufs-eigo-2025': [(1, '第1問 背の高さは社会で変わる（記述6問）'), (2, '第2問 世界初の食べられるロボット（語形を変える空所補充）'), (5, '第5問 設問2 学習で大切な要因についての意見文')],
+    'kk-tufs-eigo-2024': [(1, '第1問 スカートでスケートボードを（記述6問）'), (2, '第2問 創造的な人は何もしない時間を楽しむ（語形を変える空所補充）'), (5, '第5問 設問2 飛行機の利用をやめる価値についての意見文')],
 }
 KK_ALL_BY = os.getenv("KK_ALL_BY", "2026-12-05").strip()   # 全部の動画を出しそろえる目安 (申込ページ・視聴ページ・案内メールに出す)
 
@@ -60452,7 +60458,7 @@ for _g, _yrs in KK_GROUPS.items():
 for _g, _yrs in KK_GROUPS.items():
     _full = set(KK_SET_YEARS) <= set(_yrs)
     if _full and _g not in KK_HOLD:
-        KT_PRODUCTS[f"{_g}-set3"] = {"name": f"{_kk_group_name(_g)} 3年セット（2024〜2026年度）", "price": KK_PRICE_SET3,
+        KT_PRODUCTS[f"{_g}-set3"] = {"name": f"{_kk_group_name(_g)} 3年セット（2024〜2026年度）", "price": KK_PRICE_SET3_BY.get(_g, KK_PRICE_SET3),
                                      "keys": [f"{_g}-{_y}" for _y in KK_SET_YEARS], "subject": _g}
     for _y in _yrs:
         KT_PRODUCTS[f"{_g}-{_y}"] = {"name": f"{_kk_group_name(_g)} {_y}年度（1年分）", "price": KK_PRICE_YEAR,
