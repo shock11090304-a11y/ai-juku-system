@@ -1954,6 +1954,23 @@
       });
     }
 
+    // 🧮 メッセージ用の数式描画。★単独の $ は区切りにしない (「$20 と $30」のようなふつうの文を数式にしない)。
+    var MSG_MATH_DELIMS = [
+      { left: '$$', right: '$$', display: true },
+      { left: '\\[', right: '\\]', display: true },
+      { left: '\\(', right: '\\)', display: false }
+    ];
+    function msgApplyMath(root, rawText) {
+      if (!root || !/\$\$|\\\(|\\\[/.test(rawText || '')) return;
+      gdLoadKatex().then(function (ok) {
+        if (!ok || typeof window.renderMathInElement !== 'function') return;
+        try {
+          window.renderMathInElement(root, { delimiters: MSG_MATH_DELIMS, throwOnError: false, errorColor: '#f87171',
+            strict: 'ignore', trust: false, ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'option', 'input'] });
+        } catch (e) { /* 描けなくても素のテキストで読める */ }
+      });
+    }
+
     // ===================== メッセージ (messages) =====================
     async function loadMessages() {
       var body = document.getElementById('messagesBody');
@@ -1976,7 +1993,7 @@
         + '<label>件名（任意）</label><input id="msgSubject" type="text" placeholder="例: 数学の宿題について">'
         + '<label>本文</label><textarea id="msgBody" style="min-height:70px;" placeholder="質問や連絡を書いてください"></textarea>'
         // 📎 写真・PDF の添付 (2026-12-03 動画の質問・10MB まで。ノートの写真で質問できる)
-        + '<label>写真・PDF（任意・10MBまで）</label><input id="msgFile" type="file" accept="image/*,application/pdf">'
+        + '<label>写真・PDF（任意・10MBまで）</label><input id="msgFile" type="file" accept="image/jpeg,image/png,image/heic,image/webp,image/gif,application/pdf,.heic,.jpg,.jpeg,.png,.webp,.gif,.pdf">'
         + '<div class="row-actions"><button class="btn btn-primary" id="msgSendBtn">送信</button></div></div>';
       var list = msgs.length ? msgs.map(function (m) {
         var out = m.direction === 'out';
@@ -1996,8 +2013,8 @@
           + '<div class="msg-body">' + esc(m.body || '') + '</div>' + att + '</div>';
       }).join('') : '<div class="empty">まだメッセージはありません。上から送ってみましょう。</div>';
       body.innerHTML = compose + '<div class="block-label" style="margin-top:0.3rem;">📨 やりとり</div>' + list;
-      // 🧮 メッセージ本文の数式 ($…$・\(…\)・$$…$$) を KaTeX で表示 (esc() のあと。読めなければ素のテキストのまま)
-      gdApplyMath(body, msgs.map(function (m) { return m.body || ''; }).join('\n'));
+      // 🧮 メッセージ本文の数式 (\(…\)・\[…\]・$$…$$) を KaTeX で表示 (esc() のあと。読めなければ素のテキストのまま)
+      msgApplyMath(body, msgs.map(function (m) { return m.body || ''; }).join('\n'));
       msgApplyVideoQ();
 
       document.getElementById('msgSendBtn').addEventListener('click', sendMessage);
@@ -2060,6 +2077,21 @@
       tag.innerHTML = '🎬 ' + esc(msgVideoTitle) + ' についての質問 <button type="button" class="btn btn-ghost" id="msgVideoClear" style="padding:0.1rem 0.5rem;font-size:0.75rem;">✕</button>';
       document.getElementById('msgVideoClear').addEventListener('click', function () { msgVideoTitle = ''; msgApplyVideoQ(); });
     }
+    // 添付の形式はサーバの許可一覧 (_MSG_ATTACHMENT_ALLOWED_MIMES のうち写真と PDF) に合わせる。
+    // iPhone の .heic は file.type が空のことがあるので拡張子で決める。合わなければ ''。
+    var MSG_FILE_MIMES = { 'image/jpeg': 1, 'image/png': 1, 'image/heic': 1, 'image/webp': 1, 'image/gif': 1, 'application/pdf': 1 };
+    var MSG_FILE_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf' };
+    function msgFileMime(file) {
+      var t = String(file.type || '').toLowerCase();
+      if (t === 'image/jpg') t = 'image/jpeg';
+      if (MSG_FILE_MIMES[t]) return t;
+      if (!t) {
+        var m = /\.([A-Za-z0-9]+)$/.exec(String(file.name || ''));
+        var ext = m ? m[1].toLowerCase() : '';
+        return MSG_FILE_EXT[ext] || '';
+      }
+      return '';
+    }
     function readFileB64(file) {
       return new Promise(function (resolve, reject) {
         var r = new FileReader();
@@ -2076,14 +2108,15 @@
       var file = fileEl && fileEl.files && fileEl.files[0];
       if (!bodyTxt) { toast('本文を入力してください', true); return; }
       if (file && file.size > 10 * 1024 * 1024) { toast('写真・PDF は 10MB までです', true); return; }
-      if (file && !/^image\//.test(file.type || '') && file.type !== 'application/pdf') { toast('付けられるのは写真と PDF だけです', true); return; }
+      var fileMime = file ? msgFileMime(file) : '';
+      if (file && !fileMime) { toast('付けられるのは写真 (JPEG・PNG・HEIC・WebP・GIF) と PDF だけです', true); return; }
       btn.disabled = true; var orig = btn.textContent; btn.textContent = '送信中…';
       try {
         var payload = { subject: subject, body: bodyTxt };
         if (msgVideoTitle) payload.video_title = msgVideoTitle;
         if (file) {
           payload.attachment_filename = file.name || 'photo';
-          payload.attachment_mime = file.type || 'application/octet-stream';
+          payload.attachment_mime = fileMime;
           payload.attachment_data_b64 = await readFileB64(file);
         }
         await api('/api/student/messages/send', { method: 'POST', body: JSON.stringify(payload) });

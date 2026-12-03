@@ -272,6 +272,7 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
 - AI担任の API: `GET /api/admin/questions?status=open|escalated|ai_answered|closed|all&student_id=&limit=&offset=` (要約 `summary {open, escalated}`・添付は `/api/admin/messages/{id}/attachment`)、`POST /api/admin/questions/{id}/escalate {reason, student_note?, notify_student?}` (生徒へアプリ内のひとこと=返信行 `q_status='escalate_notice'`・返信の数に入れない・連携済みなら LINE、塾長へ LINE→無ければメール。2 回目は `already`・済みは 409)、`POST /api/admin/questions/{id}/status {closed|open}` (塾長が LINE など外で返したとき)。
 - 塾長の LINE: env `OWNER_LINE_USER_ID` が優先、無ければ kv `owner_line_user_id`。CEO「❓ 未対応」→「📲 塾長の LINE で通知を受ける」で 6 桁・30 分・1 回だけのコード → 塾長が公式 LINE に「塾長通知 NNNNNN」と送る (webhook が最初に見て return。日本語の接頭辞なので生徒の連携コード `_LINE_CODE_LIKE` とは混ざらない・間違い 5 回でコード無効)。userId・生徒名はログにも塾長への文にも出さない。
 - 画面: CEO 上部のバッジ「❓ 未対応 N件・🙋 塾長へ回された M件」(ceo.js の `vq*`)・「受信した申込問い合わせ」の未対応は `q_status` で数える (前は「加入済みでない」)。class.html のメッセージに写真・PDF の添付と「❓ この動画で質問」(動画タブ・配布ファイル欄の解説動画)・本文の数式 (KaTeX)。mypage の受信箱も数式。
+- 点検で足した決まり: 申込の問い合わせ (course-inquiry)・通塾生でない人の LINE の質問・一斉送信は q_status NULL (CEO の申込の未対応は前のとおり「加入済みでない」で別に数える・`inquiries[].kind`)。数える open/escalated は在籍中 (`_enrolled_sql`) の生徒だけ。escalate は状態の条件つき UPDATE で二重送信しない。塾長コードはロック＋`_kv_cas` (同じ値が残っているときだけ書き換え)・登録済みの相手の再配送は「設定済み」。質問の列が無い DB (起動時の列の追加が未反映) は `_msg_q_cols_ok()` で古い SQL に戻す (質問 API は 503)。メッセージの数式は単独の `$` を区切りにしない。
 - 回帰テスト `scripts/health_check/test_video_questions.py` (CI `server-tests.yml`)。
 
 ### 高校の国語 (古文)・理科・社会のドリル (2026-11-17・AI 担任のため)

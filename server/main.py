@@ -36116,11 +36116,21 @@ def _line_handle_question(student, content: str, reply_token: str):
         if c.fetchone():
             _line_reply_text(reply_token, "✅ 質問を塾長に届けました！\n返信は LINE またはメールでお知らせします。")
             return
-        c.execute(
-            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, q_status, q_updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)",
-            ("student", sid, "admin", None, None, subject, body, "line", None, "open"),
-        )
+        # ❓ 通塾生 (course か plan) の質問だけ open (質問できるのは通塾生だけ)。それ以外は前と同じ NULL のまま
+        c.execute("SELECT course, plan FROM students WHERE id = ?", (sid,))
+        _is_q = _is_tsujuku_row(c.fetchone())
+        if _is_q and _msg_q_cols_ok():
+            c.execute(
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, q_status, q_updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)",
+                ("student", sid, "admin", None, None, subject, body, "line", None, "open"),
+            )
+        else:
+            c.execute(
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                ("student", sid, "admin", None, None, subject, body, "line", None),
+            )
         try:
             c.execute(
                 "INSERT INTO events (name, props, session_id) VALUES (?, ?, ?)",
@@ -56043,6 +56053,7 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
             _reply_to_id = int(payload.reply_to_id)
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="reply_to_id が不正です")
+        _require_msg_q_cols()
 
     # broadcast は別途 rate limit (5 分 3 回) — Resend 枠保護 (Security C-1 / feedback_synthetic_monitor_quota.md)
     if target == "broadcast":
@@ -56207,18 +56218,26 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
             if payload.send_email and t["email"]:
                 recipients_with_email += 1
                 sent_via_initial = "queued"  # 後で email_in_app or in_app に UPDATE
-            c.execute(
-                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, broadcast_class_label, subject, body, sent_via, email_status, broadcast_group_id, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, reply_to_id) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
-                ("admin", None, "student", t["id"], (payload.broadcast_filter if target == "broadcast" else None),
-                 _bc_class_label,
-                 subject, body, sent_via_initial, None, broadcast_group_id,
-                 attachment["filename"] if attachment else None,
-                 attachment["mime"] if attachment else None,
-                 attachment["size"] if attachment else None,
-                 attachment["data_b64"] if attachment else None,
-                 _reply_to_id)
-            )
+            _ins_vals = ("admin", None, "student", t["id"], (payload.broadcast_filter if target == "broadcast" else None),
+                         _bc_class_label,
+                         subject, body, sent_via_initial, None, broadcast_group_id,
+                         attachment["filename"] if attachment else None,
+                         attachment["mime"] if attachment else None,
+                         attachment["size"] if attachment else None,
+                         attachment["data_b64"] if attachment else None)
+            if _reply_to_id is not None:
+                c.execute(
+                    "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, broadcast_class_label, subject, body, sent_via, email_status, broadcast_group_id, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, reply_to_id) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                    _ins_vals + (_reply_to_id,)
+                )
+            else:
+                # 返信先なしは前と同じ SQL (質問の列が無い DB でも送れる)
+                c.execute(
+                    "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, broadcast_class_label, subject, body, sent_via, email_status, broadcast_group_id, attachment_filename, attachment_mime, attachment_size, attachment_data_b64) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                    _ins_vals
+                )
             row = c.fetchone()
             new_id = row["id"] if row else None
             msg_records.append((new_id, t["email"], t["name"]))
@@ -56348,10 +56367,12 @@ def admin_list_messages(authorization: Optional[str] = Header(None), limit: int 
         )
         rows = c.fetchall()
         # 生徒からの問い合わせ (sender_id で students JOIN, 加入状況も含める)
+        _q_cols_sel = ("m.q_status, m.q_assignee, m.video_title, m.video_at_sec," if _msg_q_cols_ok()
+                       else "NULL AS q_status, NULL AS q_assignee, NULL AS video_title, NULL AS video_at_sec,")
         c.execute(
-            """SELECT m.id, m.sender_id AS from_student_id, m.subject, m.body, m.created_at, m.read_at,
+            f"""SELECT m.id, m.sender_id AS from_student_id, m.subject, m.body, m.created_at, m.read_at,
                       m.attachment_filename, m.attachment_mime, m.attachment_size,
-                      m.q_status, m.q_assignee, m.video_title, m.video_at_sec,
+                      {_q_cols_sel}
                       s.name AS from_student_name, s.grade AS from_student_grade, s.course AS from_student_course
                FROM messages m
                LEFT JOIN students s ON m.sender_id = s.id
@@ -56430,7 +56451,9 @@ def admin_list_messages(authorization: Optional[str] = Header(None), limit: int 
                 "attachment": ({"filename": _i_att_fn, "mime": r["attachment_mime"], "size": r["attachment_size"]} if _i_att_fn else None),
                 "created_at": str(r["created_at"]) if r["created_at"] else None,
                 "read_at": str(r["read_at"]) if r["read_at"] else None,
-                # ❓ [動画の質問 2026-12-03] 返信の有無で決まる状態。NULL = 旧データ (未対応に数えない)
+                # ❓ [動画の質問 2026-12-03] 返信の有無で決まる状態。NULL = 旧データ・申込の問い合わせ (質問の未対応に数えない)。
+                #   kind: 'question' (q_status あり = AI担任が答える質問) | 'inquiry' (申込・旧データ = 前と同じく「加入済みでない」が未対応)
+                "kind": ("question" if r["q_status"] else "inquiry"),
                 "q_status": r["q_status"],
                 "q_assignee": r["q_assignee"],
                 "video_title": r["video_title"],
@@ -56578,7 +56601,10 @@ def get_my_messages(authorization: Optional[str] = Header(None), limit: int = 50
         # 受信 + 送信 両方を時系列で取得
         c.execute(
             "SELECT id, sender_type, recipient_type, subject, body, sent_via, read_at, created_at, "
-            "attachment_filename, attachment_mime, attachment_size, reply_to_id, q_status, video_title FROM messages "
+            "attachment_filename, attachment_mime, attachment_size, "
+            + ("reply_to_id, q_status, video_title " if _msg_q_cols_ok()
+               else "NULL AS reply_to_id, NULL AS q_status, NULL AS video_title ")
+            + "FROM messages "
             "WHERE (recipient_type = 'student' AND recipient_id = ?) "
             "   OR (sender_type = 'student' AND sender_id = ?) "
             "ORDER BY created_at DESC LIMIT ?",
@@ -56657,18 +56683,26 @@ def student_send_message(payload: StudentMessageSendRequest, request: Request, a
     try:
         c = conn.cursor()
         # 生徒→塾長は送った時点で q_status='open' (未対応)。AI担任が GET /api/admin/questions で拾う
-        c.execute(
-            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, "
-            "q_status, q_updated_at, video_title, video_at_sec) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?) RETURNING id",
-            ("student", student["id"], "admin", None, None,
-             subject, body, "in_app", None,
-             attachment["filename"] if attachment else None,
-             attachment["mime"] if attachment else None,
-             attachment["size"] if attachment else None,
-             attachment["data_b64"] if attachment else None,
-             "open", video_title, video_at_sec)
-        )
+        _vals = ("student", student["id"], "admin", None, None,
+                 subject, body, "in_app", None,
+                 attachment["filename"] if attachment else None,
+                 attachment["mime"] if attachment else None,
+                 attachment["size"] if attachment else None,
+                 attachment["data_b64"] if attachment else None)
+        if _msg_q_cols_ok():
+            c.execute(
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, "
+                "q_status, q_updated_at, video_title, video_at_sec) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?) RETURNING id",
+                _vals + ("open", video_title, video_at_sec)
+            )
+        else:
+            # 質問の列が無い DB (起動時の列の追加が未反映): 前と同じ SQL で保存だけする
+            c.execute(
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, attachment_filename, attachment_mime, attachment_size, attachment_data_b64) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                _vals
+            )
         row = c.fetchone()
         msg_id = row["id"] if row else None
         # 監査 events
@@ -56809,13 +56843,65 @@ _Q_SELECT_FROM = (
 )
 
 
+# 🧱 起動時の列の追加 (_migrations) が締切などで飛ばされたとき、新しい列を使う SQL は 500 になる。
+#   列があるかを 1 回確かめて覚え (ある = ずっと True)、無ければ古い SQL に戻す。無いときは 60 秒ごとに確かめ直す。
+_MSG_Q_COLS = ("reply_to_id", "q_status", "q_assignee", "q_escalate_reason", "q_updated_at", "video_title", "video_at_sec")
+_MSG_Q_COLS_CACHE = {"ok": None, "at": 0.0}
+
+
+def _msg_q_cols_ok() -> bool:
+    if _MSG_Q_COLS_CACHE["ok"] is True:
+        return True
+    if _MSG_Q_COLS_CACHE["ok"] is False and time.time() - _MSG_Q_COLS_CACHE["at"] < 60:
+        return False
+    ok = False
+    try:
+        conn = db()
+        try:
+            conn.cursor().execute("SELECT " + ", ".join(_MSG_Q_COLS) + " FROM messages WHERE 1 = 0")
+            ok = True
+        except Exception:
+            try: conn.rollback()
+            except Exception: pass
+        finally:
+            conn.close()
+    except Exception:
+        ok = False
+    if not ok:
+        log.warning("[Questions] messages の質問の列がありません (起動時の列の追加が未反映)。古い形で動きます")
+    _MSG_Q_COLS_CACHE.update({"ok": ok, "at": time.time()})
+    return ok
+
+
+def _require_msg_q_cols() -> None:
+    if not _msg_q_cols_ok():
+        raise HTTPException(status_code=503, detail="質問の機能は準備中です (データベースの列の追加が未反映)。少し待ってから試してください")
+
+
+def _is_tsujuku_row(row) -> bool:
+    """_require_tsujuku_student と同じ判定 (course='kokuritsu_nankan' か plan='student_addon') を真偽で返す。"""
+    if not row:
+        return False
+    try:
+        keys = row.keys()
+    except Exception:
+        keys = []
+    course = row["course"] if "course" in keys else None
+    plan = row["plan"] if "plan" in keys else None
+    return course == _STUDY_LOG_TARGET_COURSE or (plan or "").lower() in _TSUJUKU_ALLOWED_PLANS
+
+
 def _question_counts(c) -> dict:
-    """未対応 (open) と塾長へ回された (escalated) の件数。旧データ (q_status NULL) は数えない。"""
+    """未対応 (open) と塾長へ回された (escalated) の件数。旧データ (q_status NULL) は数えない。
+    在籍中の生徒 (_enrolled_sql: 退塾・削除・体験切れでない) の行だけ数える。"""
     out = {"open": 0, "escalated": 0}
+    if not _msg_q_cols_ok():
+        return out
     try:
         c.execute(
-            "SELECT q_status, COUNT(*) AS n FROM messages WHERE sender_type = 'student' AND recipient_type = 'admin' "
-            "AND q_status IN ('open', 'escalated') GROUP BY q_status"
+            "SELECT m.q_status, COUNT(*) AS n FROM messages m JOIN students s ON s.id = m.sender_id "
+            "WHERE m.sender_type = 'student' AND m.recipient_type = 'admin' "
+            f"AND m.q_status IN ('open', 'escalated') AND {_enrolled_sql('s')} GROUP BY m.q_status"
         )
         for r in c.fetchall():
             out[str(r["q_status"])] = int(r["n"] or 0)
@@ -56857,6 +56943,7 @@ def admin_list_questions(authorization: Optional[str] = Header(None), status: st
     """❓ 生徒から塾長への質問の一覧 (AI担任・CEO の「❓ 未対応」)。
     status: open | ai_answered | escalated | closed | all (all は旧データ NULL も含む)。summary は全体の {open, escalated}。"""
     _verify_admin_required(authorization)
+    _require_msg_q_cols()
     st = (status or "open").strip().lower()
     if st not in _Q_STATUSES + ("all",):
         raise HTTPException(status_code=400, detail="status は open / ai_answered / escalated / closed / all")
@@ -56869,6 +56956,9 @@ def admin_list_questions(authorization: Optional[str] = Header(None), status: st
     if st != "all":
         where += " AND m.q_status = ?"
         params.append(st)
+    if st in ("open", "escalated"):
+        # 未対応・塾長へ回された は件数 (summary) と同じく在籍中の生徒だけ
+        where += f" AND s.id IS NOT NULL AND {_enrolled_sql('s')}"
     if student_id is not None:
         where += " AND m.sender_id = ?"
         params.append(int(student_id))
@@ -56938,6 +57028,7 @@ def admin_escalate_question(qid: int, payload: QuestionEscalateRequest, request:
     すでに escalated なら何も送らず already=true。済み (closed) は 409。"""
     _check_rate_limit_ip(request, bucket="question_escalate", limit=30, window=60)
     _verify_admin_required(authorization)
+    _require_msg_q_cols()
     reason = _sanitize_text(payload.reason, 500)
     if not reason:
         raise HTTPException(status_code=400, detail="reason (塾長へ回す理由) は必須です")
@@ -56953,11 +57044,19 @@ def admin_escalate_question(qid: int, payload: QuestionEscalateRequest, request:
         if q["q_status"] == "closed":
             raise HTTPException(status_code=409, detail="済みの質問です。開き直すときは status を open にしてください")
         sid = int(q["sender_id"])
+        # ★同じ質問を同時に 2 回回しても送るのは 1 回: 状態の条件つきで更新し、更新できた側だけが送る
         c.execute(
             "UPDATE messages SET q_status = 'escalated', q_assignee = 'ceo', q_escalate_reason = ?, "
-            "q_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            "q_updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(q_status, '') NOT IN ('escalated', 'closed')",
             (reason, int(qid)),
         )
+        if not c.rowcount:
+            conn.commit()
+            c.execute("SELECT q_status FROM messages WHERE id = ?", (int(qid),))
+            _now = (c.fetchone() or {"q_status": None})["q_status"]
+            if _now == "closed":
+                raise HTTPException(status_code=409, detail="済みの質問です。開き直すときは status を open にしてください")
+            return {"ok": True, "already": True, "status": _now or "escalated"}
         notice_id = None
         subj_head = (q["subject"] or "質問").strip()
         note_subject = _sanitize_text(f"Re: {subj_head}", 200)
@@ -56998,6 +57097,7 @@ def admin_set_question_status(qid: int, payload: QuestionStatusRequest, authoriz
     """❓ 質問の状態を手で変える。塾長が LINE など外で返した質問を 'closed' (済み) にする用
     (AI担任の日報が返事済みの質問を「見当たらない」と書き続けないため)。'open' で開き直せる。"""
     _verify_admin_required(authorization)
+    _require_msg_q_cols()
     st = (payload.status or "").strip().lower()
     if st not in ("closed", "open"):
         raise HTTPException(status_code=400, detail="status は closed または open")
@@ -57064,8 +57164,32 @@ def _notify_owner(text: str, subject: str = "🙋 塾長へのお知らせ") -> 
     return "none"
 
 
+_OWNER_LINE_LOCK = threading.Lock()
+
+
+def _kv_cas(key: str, expected: Optional[str], new: str) -> bool:
+    """kv_settings の値が expected のときだけ new に書き換える (別のプロセスが先に変えていたら False)。
+    塾長コードの「1 回だけ」「間違いの回数」を、読んで書き戻すあいだの割り込みで壊さないため。"""
+    try:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("UPDATE kv_settings SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE key = ? AND value = ?",
+                      (new, key, expected if expected is not None else ""))
+            n = c.rowcount
+            conn.commit()
+            return bool(n and n > 0)
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning(f"[kv_cas:{key}] error: {type(e).__name__}")
+        return False
+
+
 def _owner_line_try_bind(text: str, user_id: Optional[str], reply_token: Optional[str]) -> bool:
-    """LINE の本文が「塾長通知 NNNNNN」の形なら処理して True (呼び出し側はここで return)。それ以外は False。"""
+    """LINE の本文が「塾長通知 NNNNNN」の形なら処理して True (呼び出し側はここで return)。それ以外は False。
+    ★kv の読み書きはプロセス内のロックでまとめ、書き戻しは「読んだときと同じ値が残っているときだけ」(_kv_cas)。
+      古い内容でコードをよみがえらせない・出し直した新しいコードを古い内容で上書きしない (複数プロセスでも同じ)。"""
     s = "".join(ch for ch in unicodedata.normalize("NFKC", text or "") if unicodedata.category(ch) != "Cf").strip()
     m = _OWNER_LINE_CODE_RE.fullmatch(s)
     if not m:
@@ -57073,28 +57197,43 @@ def _owner_line_try_bind(text: str, user_id: Optional[str], reply_token: Optiona
     if not user_id:
         return True   # グループ・ルームなど userId の無い経路は黙る
     bad = "⚠️ 塾長通知のコードが無効か期限切れです。CEO 画面で発行し直してください。"
-    raw = _kv_get(_OWNER_LINE_KV_CODE)
-    try:
-        st = json.loads(raw) if raw else None
-    except Exception:
-        st = None
-    if not st or not st.get("hash") or float(st.get("exp") or 0) < time.time():
-        log.warning("[OwnerLine] bind rejected: no valid code")
-        _line_reply_text(reply_token, bad)
+    already = "✅ 塾長への通知はすでに設定済みです。"
+    with _OWNER_LINE_LOCK:
+        result = "bad"
+        for _attempt in range(3):
+            raw = _kv_get(_OWNER_LINE_KV_CODE)
+            try:
+                st = json.loads(raw) if raw else None
+            except Exception:
+                st = None
+            if not st or not st.get("hash") or float(st.get("exp") or 0) < time.time():
+                result = "bad"
+                break
+            if hmac.compare_digest(str(st["hash"]), _owner_line_code_hash(m.group(1))):
+                # 使ったコードを消すのは、まだ同じコードが残っているときだけ (先に別の処理が使っていたら無効)
+                if _kv_cas(_OWNER_LINE_KV_CODE, raw, ""):
+                    _kv_set(_OWNER_LINE_KV_USER, user_id)
+                    result = "ok"
+                    break
+                continue   # 割り込まれた: 読み直す
+            st["tries"] = int(st.get("tries") or 0) + 1
+            new_raw = "" if st["tries"] >= _OWNER_LINE_CODE_MAX_TRIES else json.dumps(st)
+            if _kv_cas(_OWNER_LINE_KV_CODE, raw, new_raw):
+                log.warning(f"[OwnerLine] bind rejected: wrong code (tries={st['tries']})")
+                result = "bad"
+                break
+            # 割り込まれた (出し直し・別の間違い): 読み直して数え直す
+    if result == "ok":
+        log.info("[OwnerLine] owner LINE registered")
+        _line_reply_text(reply_token, "✅ 塾長への通知を設定しました。\n塾長へ回された質問などをこの LINE でお知らせします。")
         return True
-    if not hmac.compare_digest(str(st["hash"]), _owner_line_code_hash(m.group(1))):
-        st["tries"] = int(st.get("tries") or 0) + 1
-        if st["tries"] >= _OWNER_LINE_CODE_MAX_TRIES:
-            _kv_set(_OWNER_LINE_KV_CODE, "")
-        else:
-            _kv_set(_OWNER_LINE_KV_CODE, json.dumps(st))
-        log.warning(f"[OwnerLine] bind rejected: wrong code (tries={st['tries']})")
-        _line_reply_text(reply_token, bad)
+    # LINE の再配送・送り直し: すでに塾長として登録済みの相手なら「設定済み」と返す (「無効」と言わない)
+    if user_id == _owner_line_user_id():
+        log.info("[OwnerLine] code from already-registered owner")
+        _line_reply_text(reply_token, already)
         return True
-    _kv_set(_OWNER_LINE_KV_CODE, "")          # 1 回だけ
-    _kv_set(_OWNER_LINE_KV_USER, user_id)
-    log.info("[OwnerLine] owner LINE registered")
-    _line_reply_text(reply_token, "✅ 塾長への通知を設定しました。\n塾長へ回された質問などをこの LINE でお知らせします。")
+    log.warning("[OwnerLine] bind rejected: no valid code")
+    _line_reply_text(reply_token, bad)
     return True
 
 

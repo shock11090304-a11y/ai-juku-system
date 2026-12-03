@@ -21,6 +21,13 @@
        env OWNER_LINE_USER_ID が優先・status は userId を返さない
   [11] 添付は GET /api/admin/messages/{id}/attachment で取れる (AI担任が写真を見る)
   [12] 管理 API は管理者だけ (401)
+  [14] 同じ質問の escalate が同時に 2 回来ても送るのは 1 回 (状態の条件つき更新)
+  [15] 塾長 LINE の再配送 (登録済みの相手から同じ形) は「設定済み」と返す
+  [16] 申込の問い合わせ (course-inquiry) は q_status NULL・質問の数に入らない・kind='inquiry'
+  [17] LINE の「質問 …」: 通塾生は open・通塾生でない人は NULL
+  [18] 在籍中でない生徒 (退塾・削除) の質問は数えない・一斉送信の行も数えない
+  [19] 起動時の列の追加が飛んだ DB でも、生徒の送信・個別/一斉送信・受信箱・管理の一覧・LINE の質問が 500 にならない (質問 API は 503)
+  [20] メッセージの数式は単独の $ を区切りにしない (class.html・mypage.js)
   [13] CI (server-tests.yml) に登録
 
 実行:
@@ -87,13 +94,13 @@ def admin_token(mod, hours=1):
 _N = [0]
 
 
-def mk(mod, line_user_id=None, ai_disabled=0, grade="高2"):
+def mk(mod, line_user_id=None, ai_disabled=0, grade="高2", plan="student_addon", status="paid"):
     _N[0] += 1
     n = _N[0]
     conn = mod.db(); c = conn.cursor()
     c.execute("INSERT INTO students (name, email, status, plan, grade, ai_disabled, line_user_id) "
               "VALUES (?,?,?,?,?,?,?) RETURNING id",
-              (f"架空 生徒{n:02d}", f"video-q-{n:02d}@example.invalid", "paid", "student_addon", grade,
+              (f"架空 生徒{n:02d}", f"video-q-{n:02d}@example.invalid", status, plan, grade,
                ai_disabled, line_user_id))
     sid = c.fetchone()["id"]
     conn.commit(); conn.close()
@@ -399,6 +406,133 @@ def main():
     st = client.get("/api/admin/owner-line/status", headers=H).json()
     check("status source=env", st.get("source") == "env", st)
     os.environ.pop("OWNER_LINE_USER_ID", None)
+
+    # [14] escalate の同時 2 回
+    print("[14] escalate を同時に 2 回")
+    q5 = ask(a, body="同時に回す質問").json()["message_id"]
+    fake.calls.clear(); mails.clear()
+    r1 = client.post(f"/api/admin/questions/{q5}/escalate", headers=H, json={"reason": "1 回目"})
+    real_row = mod._question_row
+
+    def stale_row(c, qid):   # 2 回目が「まだ open」と読んだ瞬間を再現する
+        r = real_row(c, qid)
+        if not r:
+            return r
+        d = dict(r); d["q_status"] = "open"
+        return d
+    mod._question_row = stale_row
+    r2 = client.post(f"/api/admin/questions/{q5}/escalate", headers=H, json={"reason": "2 回目"})
+    mod._question_row = real_row
+    check("1 回目は送る・2 回目は already", r1.json().get("already") is False and r2.status_code == 200 and r2.json().get("already") is True, (r1.text, r2.text))
+    check("塾長への知らせは 1 回・生徒への行は 1 つ・理由は 1 回目のまま",
+          len(fake.pushes_to(mod._owner_line_user_id())) + len(mails) == 1 and len(fake.pushes_to(CHILD)) == 1
+          and len(rows(mod, "SELECT id FROM messages WHERE reply_to_id=?", (q5,))) == 1
+          and one(mod, "SELECT q_escalate_reason FROM messages WHERE id=?", (q5,))["q_escalate_reason"] == "1 回目",
+          (fake.calls, mails))
+
+    # [15] 塾長 LINE の再配送
+    print("[15] 塾長 LINE の再配送")
+    mod._kv_set("owner_line_user_id", "")
+    c5 = client.post("/api/admin/owner-line/code", headers=H).json()["code"]
+    first = line_send(mod, fake, OWNER, f"塾長通知 {c5}")
+    again = line_send(mod, fake, OWNER, f"塾長通知 {c5}")
+    check("1 回目は設定・同じ相手から同じ形の再配送は「設定済み」", first and "設定しました" in first[0] and again and "設定済み" in again[0]
+          and "無効" not in again[0] and mod._owner_line_user_id() == OWNER, (first, again))
+    other = line_send(mod, fake, STRANGER, f"塾長通知 {c5}")
+    check("別の相手は「無効」", other and "無効" in other[0] and mod._owner_line_user_id() == OWNER, other)
+    client.post("/api/admin/owner-line/code", headers=H)
+    raw_before = mod._kv_get("owner_line_bind_code")
+    check("書き換え済みの値に対しては条件つき書き換えが効かない (古い内容で上書きしない)",
+          mod._kv_cas("owner_line_bind_code", "古い値", "") is False and mod._kv_get("owner_line_bind_code") == raw_before)
+
+    def counts():
+        return client.get("/api/admin/questions?limit=1", headers=H).json()["summary"]
+
+    # [16] 申込の問い合わせ
+    print("[16] 申込の問い合わせ")
+    before = counts()
+    r = client.post("/api/student/course-inquiry", headers=stoken(b), json={"course": "kokuritsu_nankan", "note": "申込したい"})
+    check("申込 200", r.status_code == 200, r.text)
+    inq_row = one(mod, "SELECT id, q_status FROM messages WHERE sender_type='student' AND sender_id=? ORDER BY id DESC", (b,))
+    check("申込の行は q_status NULL", inq_row and inq_row["q_status"] is None, inq_row)
+    check("質問の数に入らない", counts() == before, (counts(), before))
+    jm = client.get("/api/admin/messages", headers=H).json()
+    inq = {i["id"]: i for i in jm.get("inquiries", [])}
+    check("kind='inquiry'・加入済みでない (CEO が申込の未対応として別に数える)", inq.get(inq_row["id"], {}).get("kind") == "inquiry"
+          and inq[inq_row["id"]]["is_already_enrolled"] is False and inq.get(q1, {}).get("kind") == "question", inq.get(inq_row["id"]))
+    ceo_js = open(os.path.join(REPO, "ceo.js"), encoding="utf-8").read()
+    check("ceo.js: 申込の未対応は「加入済みでない」で別に数える", "inqPendingN = inquiries.filter(q => !isQ(q) && !q.is_already_enrolled)" in ceo_js)
+
+    # [17] LINE の質問
+    print("[17] LINE の「質問 …」")
+    nt = mk(mod, line_user_id="U" + "n" * 32, plan=None)
+    line_send(mod, fake, "U" + "n" * 32, "質問 通塾生でない人の質問です")
+    r_nt = one(mod, "SELECT q_status, sent_via FROM messages WHERE sender_id=? ORDER BY id DESC", (nt,))
+    check("通塾生でない人は NULL", r_nt and r_nt["sent_via"] == "line" and r_nt["q_status"] is None, r_nt)
+    line_send(mod, fake, CHILD, "質問 通塾生の LINE の質問です")
+    r_t = one(mod, "SELECT q_status, sent_via FROM messages WHERE sender_id=? AND sent_via='line' ORDER BY id DESC", (a,))
+    check("通塾生は open", r_t and r_t["q_status"] == "open", r_t)
+
+    # [18] 在籍中の生徒だけ・一斉送信は数えない
+    print("[18] 数えるのは在籍中の生徒の質問だけ")
+    gone = mk(mod)
+    gq = ask(gone, body="やめる前の質問").json()["message_id"]
+    gone2 = mk(mod)
+    gq2 = ask(gone2, body="消される前の質問").json()["message_id"]
+    base = counts()
+    conn = mod.db(); c = conn.cursor()
+    c.execute("UPDATE students SET status='canceled' WHERE id=?", (gone,))
+    c.execute("DELETE FROM students WHERE id=?", (gone2,))
+    conn.commit(); conn.close()
+    after = counts()
+    check("退塾・削除の生徒の open は数えない", after["open"] == base["open"] - 2, (base, after))
+    lst = [i["id"] for i in client.get("/api/admin/questions?status=open&limit=200", headers=H).json()["items"]]
+    check("open の一覧にも出ない", gq not in lst and gq2 not in lst)
+    check("status=all には残る", gq in [i["id"] for i in client.get("/api/admin/questions?status=all&limit=200", headers=H).json()["items"]])
+    before = counts()
+    r = client.post("/api/admin/messages/send", headers=H, json={"target": "broadcast", "broadcast_filter": "all", "body": "一斉のお知らせ", "send_email": False})
+    check("一斉送信 200・数えに入らない", r.status_code == 200 and counts() == before, (r.text, counts(), before))
+    check("一斉送信の行は q_status NULL", all(x["q_status"] is None for x in rows(mod, "SELECT q_status FROM messages WHERE broadcast_group_id IS NOT NULL")))
+
+    # [20] 数式の区切り
+    print("[20] 数式は単独の $ を区切りにしない")
+    import re as _re
+    cls = open(os.path.join(REPO, "class.html"), encoding="utf-8").read()
+    mpj = open(os.path.join(REPO, "mypage.js"), encoding="utf-8").read()
+    blk_c = cls[cls.index("var MSG_MATH_DELIMS"):cls.index("async function loadMessages")]
+    blk_m = mpj[mpj.index("function _msgApplyMath"):mpj.index("async function loadMyMessages")]
+    check("class.html のメッセージの区切りに単独の $ が無い", "left: '$'," not in blk_c and "left: '$$'" in blk_c, blk_c)
+    check("mypage.js のメッセージの区切りに単独の $ が無い", "left: '$'," not in blk_m and "left: '$$'" in blk_m, blk_m)
+    gate = _re.compile(r"\$\$|\\\(|\\\[")   # 画面の /\$\$|\\\(|\\\[/ と同じ
+    check("画面の判定の正規表現が同じ形", "/\\$\\$|\\\\\\(|\\\\\\[/" in blk_c and "/\\$\\$|\\\\\\(|\\\\\\[/" in blk_m)
+    check("「$20 と $30」は描画に入らない・\\( \\) は入る", not gate.search("$20 と $30 でした") and gate.search("式は \\(x^2\\) です"))
+    check("class.html のメッセージは msgApplyMath (ドリルの gdApplyMath を使わない)", "msgApplyMath(body, msgs.map" in cls)
+    check("添付の accept にサーバの許可一覧と .heic", "image/heic" in cls and ".heic" in cls and "heic: 'image/heic'" in cls)
+
+    # [19] 列が無い DB
+    print("[19] 質問の列が無い DB")
+    conn = mod.db(); c = conn.cursor()
+    for col in ("reply_to_id", "q_status", "q_assignee", "q_escalate_reason", "q_updated_at", "video_title", "video_at_sec"):
+        c.execute(f"ALTER TABLE messages DROP COLUMN {col}")
+    conn.commit(); conn.close()
+    mod._MSG_Q_COLS_CACHE.update({"ok": None, "at": 0.0})
+    r = ask(a, body="列が無い DB の質問", video_title="動画")
+    check("生徒の送信 200", r.status_code == 200, r.text)
+    r = client.post("/api/admin/messages/send", headers=H, json={"target": "student", "student_id": a, "body": "個別", "send_email": False})
+    check("個別送信 200", r.status_code == 200, r.text)
+    r = client.post("/api/admin/messages/send", headers=H, json={"target": "broadcast", "broadcast_filter": "all", "body": "一斉2", "send_email": False})
+    check("一斉送信 200", r.status_code == 200, r.text)
+    r = client.post("/api/admin/messages/send", headers=H, json={"target": "student", "student_id": a, "body": "返信", "send_email": False, "reply_to_id": q1})
+    check("返信 (reply_to_id) は 503", r.status_code == 503, r.text)
+    r = client.get("/api/messages/me", headers=stoken(a))
+    check("受信箱 200", r.status_code == 200 and r.json().get("messages"), r.text[:200])
+    r = client.get("/api/admin/messages", headers=H)
+    check("管理の一覧 200・件数は 0", r.status_code == 200 and r.json().get("question_counts") == {"open": 0, "escalated": 0}, r.text[:200])
+    n0 = one(mod, "SELECT COUNT(*) AS n FROM messages WHERE sent_via='line'")["n"]
+    line_send(mod, fake, CHILD, "質問 列が無いときの LINE の質問")
+    check("LINE の質問も保存される", one(mod, "SELECT COUNT(*) AS n FROM messages WHERE sent_via='line'")["n"] == n0 + 1)
+    check("質問の一覧 API は 503", client.get("/api/admin/questions", headers=H).status_code == 503)
+    check("escalate は 503", client.post(f"/api/admin/questions/{q1}/escalate", headers=H, json={"reason": "x"}).status_code == 503)
 
     # [13] CI
     print("[13] CI に登録")

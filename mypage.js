@@ -2835,7 +2835,8 @@ function updateUnreadBadge(count) {
 }
 
 function _msgApplyMath(rootEl, rawText) {
-  if (!rootEl || !/\$|\\\(|\\\[/.test(rawText || '')) return;
+  // ★単独の $ は区切りにしない (「$20 と $30」のようなふつうの文を数式にしない)
+  if (!rootEl || !/\$\$|\\\(|\\\[/.test(rawText || '')) return;
   let tries = 0;
   const run = () => {
     if (typeof window.renderMathInElement !== 'function') return false;
@@ -2845,7 +2846,6 @@ function _msgApplyMath(rootEl, rawText) {
           { left: '$$', right: '$$', display: true },
           { left: '\\[', right: '\\]', display: true },
           { left: '\\(', right: '\\)', display: false },
-          { left: '$', right: '$', display: false },
         ],
         throwOnError: false, errorColor: '#f87171', strict: 'ignore', trust: false,
       });
@@ -2898,7 +2898,7 @@ async function loadMyMessages() {
           ${attBlock}
         </div>`;
     }).join('');
-    // 🧮 [動画の質問 2026-12-03] メッセージ本文の数式 ($…$・\\(…\\)・$$…$$) を KaTeX で表示 (escapeHtml のあと)。
+    // 🧮 [動画の質問 2026-12-03] メッセージ本文の数式 (\\(…\\)・\\[…\\]・$$…$$) を KaTeX で表示 (escapeHtml のあと)。
     //   区切りがある本文だけ・裸の数式の自動の囲み (wrapBareMath) は使わない (ふつうの文の ≥ などを変えない)。
     _msgApplyMath(list, msgs.map(m => m.body || '').join('\n'));
     // 📎 [file-open-link] 「開く」リンク: 行の展開/既読化に伝播させない。トークン期限 (30分) が近ければ

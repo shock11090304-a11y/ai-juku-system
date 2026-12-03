@@ -1719,15 +1719,9 @@ function openStudentMessageComposer(sid, name) {
   const sec = sel.closest('section');
   if (sec && sec.id && window.ceoHubShow) { try { window.ceoHubShow(sec.id); } catch (_) {} }
   if (typeof switchMsgTab === 'function') switchMsgTab('student');
-  sel.value = String(sid);
-  if (sel.value !== String(sid)) {
-    // 選択肢に無い (最近追加 / 一覧未ロード) → 強制 option 追加
-    const opt = document.createElement('option');
-    opt.value = String(sid);
-    opt.textContent = name || `生徒ID ${sid}`;
-    opt.selected = true;
-    sel.insertBefore(opt, sel.firstChild ? sel.firstChild.nextSibling : null);
-  }
+  if (typeof vqSetReplyTo === 'function') vqSetReplyTo(null);   // 質問とは関係のない連絡 (送っても質問を「済み」にしない)
+  // 選択肢に無い (最近追加 / 一覧未ロード) → 強制 option 追加 (読み込み後にも入れ直す)
+  _msgSelectStudent(sid, name);
   const subj = document.getElementById('msgSubject');
   if (subj && !subj.value) subj.value = `📚 学習記録について (${name || ''})`;
   const body = document.getElementById('msgBody') || (document.getElementById('msgIndividualWrap') && document.getElementById('msgIndividualWrap').querySelector('textarea'));
@@ -2239,6 +2233,7 @@ function initMessageDashboard() {
 
 function switchMsgTab(target) {
   _msgCurrentTarget = target;
+  if (target !== 'student' && typeof vqSetReplyTo === 'function') vqSetReplyTo(null);
   const tabInd = document.getElementById('msgTabIndividual');
   const tabBC = document.getElementById('msgTabBroadcast');
   const indWrap = document.getElementById('msgIndividualWrap');
@@ -2265,9 +2260,13 @@ async function loadStudentSelect() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     const students = data.students || [];
+    // 読み込み中に「💬 返信」などで入れた宛先を、作り直した選択肢にも入れ直す (前は読み込みが終わると宛先が消えた)
+    const keep = _msgWantSid || { sid: sel.value, name: '' };
     sel.innerHTML = '<option value="">-- 生徒を選択 --</option>' + students.map(s =>
       `<option value="${escapeHtml(String(s.id))}">${escapeHtml(s.name)}${s.grade ? ` (${escapeHtml(s.grade)})` : ''}${s.course === 'kokuritsu_nankan' ? ' [国公立難関]' : ''}</option>`
     ).join('');
+    if (keep && keep.sid) _msgSelectStudent(keep.sid, keep.name);
+    _msgWantSid = null;
   } catch (e) {
     sel.innerHTML = `<option value="">読み込み失敗: ${escapeHtml(e.message || '')}</option>`;
   }
@@ -2543,7 +2542,9 @@ async function sendMessage() {
     document.getElementById('msgSubject').value = '';
     document.getElementById('msgBody').value = '';
     if (attachInput) attachInput.value = '';
-    if (payload.reply_to_id) { vqSetReplyTo(null); vqRefresh(); }
+    // 送り終えたら質問との結び付きを消す (次の関係のない連絡で質問を「済み」にしない)
+    vqSetReplyTo(null);
+    if (payload.reply_to_id) vqRefresh();
     if (attachStatus) attachStatus.textContent = '';
     // 👥 個別選択で送った後は選択をリセット (同じ集団への誤再送を防ぐ / 2026-06-09)
     if (payload.broadcast_filter === 'selected') {
@@ -2584,19 +2585,26 @@ async function loadMessageHistory() {
     if (inquiries.length) {
       // ❓ 2026-12-03: 「未対応」は返信の有無 (q_status) で数える。以前は「加入済みでない」を未対応と数えていた。
       //   旧データ (q_status なし) は数えない。全体の件数はサーバの question_counts (この 200 件の外も含む)。
+      //   申込の問い合わせ・旧データ (kind='inquiry'・q_status なし) は前のとおり「加入済みでない = 未対応」で別に数える。
       const qc = data.question_counts || {};
+      const isQ = q => (q.kind ? q.kind === 'question' : !!q.q_status);
       const pendingN = (qc.open != null) ? qc.open : inquiries.filter(q => q.q_status === 'open').length;
       const escN = (qc.escalated != null) ? qc.escalated : inquiries.filter(q => q.q_status === 'escalated').length;
-      html += `<div style="font-size:0.8rem; color:#fbbf24; margin:0.5rem 0; font-weight:700;">📥 受信した申込問い合わせ (${inquiries.length} 件 / 未対応 ${pendingN}${escN ? ` / 🙋 塾長へ ${escN}` : ''})</div>`;
+      const inqPendingN = inquiries.filter(q => !isQ(q) && !q.is_already_enrolled).length;
+      html += `<div style="font-size:0.8rem; color:#fbbf24; margin:0.5rem 0; font-weight:700;">📥 受信した申込問い合わせ (${inquiries.length} 件 / 申込の未対応 ${inqPendingN} / ❓ 質問の未対応 ${pendingN}${escN ? ` / 🙋 塾長へ ${escN}` : ''})</div>`;
       html += inquiries.map(q => {
-        const enrolledBadge = (q.is_already_enrolled
-          ? '<span style="background:rgba(134,239,172,0.18); color:#86efac; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">✅ 加入済み</span> '
-          : '') + vqStatusBadge(q.q_status);
+        const enrolledBadge = isQ(q)
+          ? ((q.is_already_enrolled ? '<span style="background:rgba(134,239,172,0.18); color:#86efac; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">✅ 加入済み</span> ' : '') + vqStatusBadge(q.q_status))
+          : (q.is_already_enrolled
+            ? '<span style="background:rgba(134,239,172,0.18); color:#86efac; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">✅ 加入済み</span>'
+            : '<span style="background:rgba(251,191,36,0.18); color:#fbbf24; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">🟡 未対応</span>');
+        // 質問の行だけ返信を質問に結ぶ (申込の行は結ばない = 状態を付けない)
+        const qAttrs = isQ(q) ? ` data-q-id="${escapeHtml(String(q.id))}" data-q-subj="${escapeHtml(q.subject || '')}"` : '';
         const actionBtn = q.is_already_enrolled
           ? ''
           : `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-q-id="${escapeHtml(String(q.id))}" class="msg-approve-btn" style="background:linear-gradient(135deg,#10b981,#34d399); color:#fff; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">✅ 加入させる</button>`;
-        const replyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}" data-q-id="${escapeHtml(String(q.id))}" data-q-subj="${escapeHtml(q.subject || '')}" class="msg-reply-btn" style="background:rgba(99,102,241,0.2); color:#c7d2fe; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem;">💬 返信</button>`;
-        const aiReplyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}" data-context="${escapeHtml(q.body || '')}" class="msg-ai-reply-btn" style="background:linear-gradient(135deg,#a78bfa,#ec4899); color:#fff; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">🤖 AI 返信案</button>`;
+        const replyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}"${qAttrs} class="msg-reply-btn" style="background:rgba(99,102,241,0.2); color:#c7d2fe; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem;">💬 返信</button>`;
+        const aiReplyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}"${qAttrs} data-context="${escapeHtml(q.body || '')}" class="msg-ai-reply-btn" style="background:linear-gradient(135deg,#a78bfa,#ec4899); color:#fff; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">🤖 AI 返信案</button>`;
         // 📎 生徒からの添付 (API は attachment={filename,mime,size} を返すが旧 UI は無視していて
         // 「生徒から送られてきたファイルが見れない」状態だった (塾長報告 2026-06-12)。
         // 表示+ダウンロード導線は mypage.js loadMyMessages の実証済みパターンをミラー。
@@ -2741,22 +2749,15 @@ async function loadMessageHistory() {
         switchMsgTab('student');
         const sel = document.getElementById('msgStudentSelect');
         if (sel) {
-          sel.value = sid;
-          // 選択肢に存在しない場合 (最近追加 etc) → 強制 option 追加
-          if (sel.value !== sid) {
-            const opt = document.createElement('option');
-            opt.value = sid;
-            opt.textContent = name || `生徒ID ${sid}`;
-            opt.selected = true;
-            sel.insertBefore(opt, sel.firstChild ? sel.firstChild.nextSibling : null);
-          }
+          // 選択肢に存在しない場合 (最近追加・読み込み中) → 強制 option 追加 (読み込み後にも入れ直す)
+          _msgSelectStudent(sid, name);
           sel.focus();
         }
         const subj = document.getElementById('msgSubject');
         if (subj && !subj.value) subj.value = `Re: お問い合わせの件 (${name || ''})`;
         // ❓ 返信を元の質問に結ぶ (送ると q_status が closed になる)
         const qid = btn.getAttribute('data-q-id');
-        if (qid) vqSetReplyTo({ qid: parseInt(qid, 10), sid: sid, name: name, subject: btn.getAttribute('data-q-subj') || '' });
+        vqSetReplyTo(qid ? { qid: parseInt(qid, 10), sid: sid, name: name, subject: btn.getAttribute('data-q-subj') || '' } : null);
         const body = document.getElementById('msgBody');
         if (body) body.focus();
         // フォームまでスクロール
@@ -2773,7 +2774,9 @@ async function loadMessageHistory() {
         const ctx = btn.getAttribute('data-context') || '(本文なし)';
         const hint = prompt(`AI 返信案を作成します (Gemini)。\n\n返信のトーン・追加指示があれば入力してください (任意・空欄可):\n例: 「明日の面談に誘う」「料金についても触れる」`, '');
         if (hint === null) return;
-        await openAiDraftModal('reply_draft', `生徒「${name}」(ID:${sid}) からのメッセージ:\n${ctx}`, hint, name, sid);
+        const qid = btn.getAttribute('data-q-id');
+        const targetQ = qid ? { qid: parseInt(qid, 10), sid: sid, name: name, subject: btn.getAttribute('data-q-subj') || '' } : null;
+        await openAiDraftModal('reply_draft', `生徒「${name}」(ID:${sid}) からのメッセージ:\n${ctx}`, hint, name, sid, targetQ);
       });
     });
   } catch (e) {
@@ -2784,7 +2787,7 @@ async function loadMessageHistory() {
 // ==========================================================================
 // 🤖 AI 返信案 / 一斉送信文案 (Phase 3.5 / Gemini)
 // ==========================================================================
-async function openAiDraftModal(kind, context, hint, targetName, targetSid) {
+async function openAiDraftModal(kind, context, hint, targetName, targetSid, targetQ) {
   let modal = document.getElementById('aiDraftModal');
   if (!modal) {
     modal = document.createElement('div');
@@ -2841,14 +2844,15 @@ async function openAiDraftModal(kind, context, hint, targetName, targetSid) {
         body.querySelector('#aiDraftMsg').innerHTML = '<span style="color:#86efac;">✅ コピーしました</span>';
       } catch { body.querySelector('#aiDraftMsg').innerHTML = '<span style="color:#fca5a5;">❌ コピー失敗 (手動でテキスト選択してコピーしてください)</span>'; }
     });
-    body.querySelector('#aiDraftRegen').addEventListener('click', () => openAiDraftModal(kind, context, hint, targetName, targetSid));
+    body.querySelector('#aiDraftRegen').addEventListener('click', () => openAiDraftModal(kind, context, hint, targetName, targetSid, targetQ));
 
     if (kind === 'reply_draft') {
       body.querySelector('#aiDraftUseAsReply').addEventListener('click', () => {
         const t = body.querySelector('#aiDraftText').value;
         switchMsgTab('student');
-        const sel = document.getElementById('msgStudentSelect');
-        if (sel && targetSid) sel.value = String(targetSid);
+        if (targetSid) _msgSelectStudent(targetSid, targetName);
+        // ❓ 質問から作った返信案なら、その質問に結ぶ (送ると「✅ 済み」)。そうでなければ前の結び付きを消す
+        vqSetReplyTo(targetQ || null);
         const subj = document.getElementById('msgSubject');
         if (subj && !subj.value) subj.value = `Re: お問い合わせの件 (${targetName || ''})`;
         const bodyInp = document.getElementById('msgBody');
@@ -3317,6 +3321,23 @@ document.addEventListener('DOMContentLoaded', () => {
 //   名前・本文・件名はすべて escapeHtml を通す。
 // ==========================================================================
 let _msgReplyTo = null;   // {qid, sid, name, subject} 「💬 返信」で開いた質問
+let _msgWantSid = null;   // {sid, name} 選択肢の読み込み中に入れた宛先 (読み込み後に入れ直す)
+let _vqListSeq = 0;       // vqLoadList の呼び出し番号 (最新の応答だけを描く)
+
+// 宛先の生徒を選ぶ。選択肢に無ければ仮の option を足す。読み込み中でも、読み込み後に入れ直す (loadStudentSelect)。
+function _msgSelectStudent(sid, name) {
+  const sel = document.getElementById('msgStudentSelect');
+  if (!sel || sid == null || sid === '') return;
+  _msgWantSid = { sid: String(sid), name: name || '' };
+  sel.value = String(sid);
+  if (sel.value !== String(sid)) {
+    const opt = document.createElement('option');
+    opt.value = String(sid);
+    opt.textContent = name || `生徒ID ${sid}`;
+    opt.selected = true;
+    sel.insertBefore(opt, sel.firstChild ? sel.firstChild.nextSibling : null);
+  }
+}
 const VQ_STATUS_LABEL = {
   open: ['❓ 未対応', '#fbbf24', 'rgba(251,191,36,0.18)'],
   ai_answered: ['🤖 AIが回答', '#7dd3fc', 'rgba(125,211,252,0.15)'],
@@ -3374,12 +3395,14 @@ async function vqLoadSummary() {
 async function vqLoadList() {
   const el = document.getElementById('vqList');
   if (!el) return;
+  const seq = ++_vqListSeq;   // 絞り込みを続けて変えたとき、古い応答で上書きしない
   const st = (document.getElementById('vqFilter') || {}).value || 'open';
   el.innerHTML = '<div style="color:#71717a; padding:0.8rem;">読み込み中...</div>';
   try {
     const res = await window.AdminAuth.fetch(`/api/admin/questions?status=${encodeURIComponent(st)}&limit=100`);
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
+    if (seq !== _vqListSeq) return;
     const items = d.items || [];
     if (!items.length) { el.innerHTML = '<div style="color:#71717a; padding:0.8rem;">該当する質問はありません</div>'; return; }
     el.innerHTML = items.map(q => {
@@ -3427,7 +3450,16 @@ async function vqLoadList() {
         const r = await window.AdminAuth.fetch(`/api/admin/messages/${encodeURIComponent(b.getAttribute('data-id'))}/attachment`);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const url = URL.createObjectURL(await r.blob());
-        if (tab) tab.location.href = url; else window.location.assign(url);
+        if (tab) {
+          tab.location.href = url;
+        } else {
+          // タブが開けない (ポップアップ止め) ときは CEO 画面を移動させず、保存させる
+          let fn = 'attachment';
+          const m1 = (r.headers.get('content-disposition') || '').match(/filename\*=UTF-8''([^;]+)/i);
+          if (m1) { try { fn = decodeURIComponent(m1[1]); } catch (_e) {} }
+          const a = document.createElement('a');
+          a.href = url; a.download = fn; document.body.appendChild(a); a.click(); a.remove();
+        }
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       } catch (err) {
         if (tab) tab.close();
@@ -3435,23 +3467,14 @@ async function vqLoadList() {
       }
     }));
   } catch (err) {
+    if (seq !== _vqListSeq) return;
     el.innerHTML = `<div style="color:#fca5a5; padding:0.8rem;">エラー: ${escapeHtml(err.message || '')}</div>`;
   }
 }
 
 function vqOpenReply(r) {
   switchMsgTab('student');
-  const sel = document.getElementById('msgStudentSelect');
-  if (sel) {
-    sel.value = String(r.sid);
-    if (sel.value !== String(r.sid)) {
-      const opt = document.createElement('option');
-      opt.value = String(r.sid);
-      opt.textContent = r.name || `生徒ID ${r.sid}`;
-      opt.selected = true;
-      sel.insertBefore(opt, sel.firstChild ? sel.firstChild.nextSibling : null);
-    }
-  }
+  _msgSelectStudent(r.sid, r.name);
   const subj = document.getElementById('msgSubject');
   if (subj) subj.value = ('Re: ' + (r.subject || '質問')).slice(0, 200);
   vqSetReplyTo(r);
@@ -3507,6 +3530,12 @@ document.addEventListener('DOMContentLoaded', () => {
   const badge = document.getElementById('vqBadge');
   if (!badge) return;
   badge.addEventListener('click', () => vqTogglePanel());
+  // 宛先の生徒を手で変えたら、質問との結び付きを消す
+  const msgSel = document.getElementById('msgStudentSelect');
+  if (msgSel) msgSel.addEventListener('change', () => {
+    _msgWantSid = null;
+    if (_msgReplyTo && String(_msgReplyTo.sid) !== String(msgSel.value)) vqSetReplyTo(null);
+  });
   const f = document.getElementById('vqFilter');
   if (f) f.addEventListener('change', vqLoadList);
   const rb = document.getElementById('vqRefreshBtn');
