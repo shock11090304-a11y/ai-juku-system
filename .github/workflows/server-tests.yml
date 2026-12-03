@@ -829,3 +829,12 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_admin_message_line.py
+
+      # ❓ 動画の質問 (2026-12-03 塾長の決定): 生徒の質問は open → AI担任の返信で ai_answered・塾長の返信で closed・
+      #   塾長へ回す (escalate) と生徒へひとこと・塾長へ LINE (無ければメール)・旧データ (q_status NULL) は未対応に数えない・
+      #   塾長 LINE の登録コード「塾長通知 NNNNNN」は生徒の連携コードと混ざらない (LINE とメールは偽物)。
+      - name: 動画の質問 (AI担任・塾長へ回す) 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_video_questions.py

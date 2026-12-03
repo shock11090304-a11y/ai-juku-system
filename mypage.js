@@ -2834,6 +2834,28 @@ function updateUnreadBadge(count) {
   }
 }
 
+function _msgApplyMath(rootEl, rawText) {
+  if (!rootEl || !/\$|\\\(|\\\[/.test(rawText || '')) return;
+  let tries = 0;
+  const run = () => {
+    if (typeof window.renderMathInElement !== 'function') return false;
+    try {
+      window.renderMathInElement(rootEl, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '\\[', right: '\\]', display: true },
+          { left: '\\(', right: '\\)', display: false },
+          { left: '$', right: '$', display: false },
+        ],
+        throwOnError: false, errorColor: '#f87171', strict: 'ignore', trust: false,
+      });
+    } catch (e) { /* 描けなくても素のテキストで読める */ }
+    return true;
+  };
+  if (run()) return;
+  const id = setInterval(() => { tries++; if (run() || tries > 20) clearInterval(id); }, 200);
+}
+
 async function loadMyMessages() {
   const list = document.getElementById('msgList');
   if (!list) return;
@@ -2876,6 +2898,9 @@ async function loadMyMessages() {
           ${attBlock}
         </div>`;
     }).join('');
+    // 🧮 [動画の質問 2026-12-03] メッセージ本文の数式 ($…$・\\(…\\)・$$…$$) を KaTeX で表示 (escapeHtml のあと)。
+    //   区切りがある本文だけ・裸の数式の自動の囲み (wrapBareMath) は使わない (ふつうの文の ≥ などを変えない)。
+    _msgApplyMath(list, msgs.map(m => m.body || '').join('\n'));
     // 📎 [file-open-link] 「開く」リンク: 行の展開/既読化に伝播させない。トークン期限 (30分) が近ければ
     //   一覧を取り直して新しいリンクで開く (期限切れの URL に飛ぶと生のエラー文が出るため)。
     list.querySelectorAll('a.msg-att-open').forEach(a => {

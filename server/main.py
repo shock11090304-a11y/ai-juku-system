@@ -2615,6 +2615,18 @@ def init_db():
         #   (CEO ダッシュ残量予測は SUM(cost_usd) 参照なので、ここが歪むと残日数予測がドリフトする)。
         ("anthropic_usage_cache_creation", "ALTER TABLE anthropic_usage_log ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0"),
         ("anthropic_usage_cache_read", "ALTER TABLE anthropic_usage_log ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0"),
+        # ❓ [動画の質問 2026-12-03 塾長の決定] 生徒→塾長のメッセージを「質問」として追う列 (1文1列)。
+        #   q_status: 'open'(未対応) | 'ai_answered'(AI担任が回答) | 'escalated'(塾長へ回した) | 'closed'(済み)。
+        #     返信行のうち「塾長へ回しました」の知らせだけ 'escalate_notice' (返信の数に入れない)。
+        #   ★既存の行は NULL のまま = 旧データ。未対応に数えない (CEO・一覧 API とも)。
+        #   reply_to_id: 塾長 (AI担任) の返信行が、どの質問への返事かを持つ。
+        ("msg_reply_to_id", "ALTER TABLE messages ADD COLUMN reply_to_id INTEGER"),
+        ("msg_q_status", "ALTER TABLE messages ADD COLUMN q_status TEXT"),
+        ("msg_q_assignee", "ALTER TABLE messages ADD COLUMN q_assignee TEXT"),
+        ("msg_q_escalate_reason", "ALTER TABLE messages ADD COLUMN q_escalate_reason TEXT"),
+        ("msg_q_updated_at", "ALTER TABLE messages ADD COLUMN q_updated_at TIMESTAMP"),
+        ("msg_video_title", "ALTER TABLE messages ADD COLUMN video_title TEXT"),
+        ("msg_video_at_sec", "ALTER TABLE messages ADD COLUMN video_at_sec INTEGER"),
     ]
     # executescript の結果を確実にコミット (abort状態をクリア)。
     # ★ここも try で包む: 従来は裸で、失敗すると import ごと落ちて起動不能だった。
@@ -36105,9 +36117,9 @@ def _line_handle_question(student, content: str, reply_token: str):
             _line_reply_text(reply_token, "✅ 質問を塾長に届けました！\n返信は LINE またはメールでお知らせします。")
             return
         c.execute(
-            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
-            ("student", sid, "admin", None, None, subject, body, "line", None),
+            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, q_status, q_updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)",
+            ("student", sid, "admin", None, None, subject, body, "line", None, "open"),
         )
         try:
             c.execute(
@@ -36214,6 +36226,10 @@ def _handle_line_event(event: dict):
             msg = event.get("message") or {}
             if msg.get("type") == "text":
                 text = (msg.get("text") or "").strip()
+                # 📲 [動画の質問 2026-12-03] 「塾長通知 NNNNNN」= 塾長の LINE の登録。生徒の連携コードより先に見て、当たればここで終わる
+                #   (日本語の接頭辞つきなので、生徒の連携コードの判定 _line_code_candidate には元から入らない)
+                if _owner_line_try_bind(text, user_id, reply_token):
+                    return
                 # 連携コード照合は本文が「コードだけ」のときに限る (コピペの前後空白・改行・ゼロ幅スペース・全角は吸収)。
                 #   日本語や @ . の混ざる自然文は "" になり、下のコード判定に入らない (2026-11-01 _line_code_candidate)。
                 # コマンド (やること/質問) や有人チャット判定は元の text を使う。
@@ -55772,6 +55788,10 @@ class MessageSendRequest(BaseModel):
     attachment_filename: Optional[str] = None
     attachment_mime: Optional[str] = None
     attachment_data_b64: Optional[str] = None  # base64 encoded content
+    # ❓ [動画の質問 2026-12-03] 個別 (target='student') の返信だけ。その生徒から塾長宛の質問 (messages.id) を指す。
+    #   返信を保存したら元の質問の q_status を answered_by に合わせて変える (ai → 'ai_answered'・ceo → 'closed')。
+    reply_to_id: Optional[int] = None
+    answered_by: Optional[str] = None   # 'ai' (AI担任) | 'ceo' (塾長・既定)
 
 
 class StudentMessageSendRequest(BaseModel):
@@ -55781,6 +55801,9 @@ class StudentMessageSendRequest(BaseModel):
     attachment_filename: Optional[str] = None
     attachment_mime: Optional[str] = None
     attachment_data_b64: Optional[str] = None
+    # ❓ [動画の質問 2026-12-03] 塾生アプリの「❓ この動画で質問」から送ったときの動画名と何秒あたりか (任意)
+    video_title: Optional[str] = None
+    video_at_sec: Optional[int] = None
 
 
 # 添付ファイル制限 (塾長指示 2026-05-06)
@@ -56008,6 +56031,18 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
         raise HTTPException(status_code=400, detail="target は 'student' または 'broadcast'")
     if payload.send_line and target != "student":
         raise HTTPException(status_code=400, detail="LINE の併送 (send_line) は個別送信 (target='student') だけです")
+    # ❓ [動画の質問 2026-12-03] 質問への返信 (reply_to_id) は個別送信だけ。answered_by は ai | ceo (既定 ceo)
+    _answered_by = (payload.answered_by or "ceo").strip().lower()
+    if _answered_by not in ("ai", "ceo"):
+        raise HTTPException(status_code=400, detail="answered_by は 'ai' または 'ceo'")
+    _reply_to_id = None
+    if payload.reply_to_id is not None:
+        if target != "student":
+            raise HTTPException(status_code=400, detail="reply_to_id (質問への返信) は個別送信 (target='student') だけです")
+        try:
+            _reply_to_id = int(payload.reply_to_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="reply_to_id が不正です")
 
     # broadcast は別途 rate limit (5 分 3 回) — Resend 枠保護 (Security C-1 / feedback_synthetic_monitor_quota.md)
     if target == "broadcast":
@@ -56032,6 +56067,15 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
             if not row:
                 raise HTTPException(status_code=404, detail="生徒が見つからないか、status が無効です")
             targets.append({"id": row["id"], "name": row["name"], "email": row["email"]})
+            if _reply_to_id is not None:
+                # 返信先は「この生徒から塾長宛」のメッセージに限る (別の生徒の質問・塾長の送信を指したら 400)
+                c.execute(
+                    "SELECT id FROM messages WHERE id = ? AND sender_type = 'student' "
+                    "AND recipient_type = 'admin' AND sender_id = ?",
+                    (_reply_to_id, int(row["id"])),
+                )
+                if not c.fetchone():
+                    raise HTTPException(status_code=400, detail="reply_to_id はこの生徒から塾長宛の質問ではありません")
         else:
             bf = (payload.broadcast_filter or "all").strip()
             if bf not in _MSG_BROADCAST_FILTERS:
@@ -56164,19 +56208,23 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
                 recipients_with_email += 1
                 sent_via_initial = "queued"  # 後で email_in_app or in_app に UPDATE
             c.execute(
-                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, broadcast_class_label, subject, body, sent_via, email_status, broadcast_group_id, attachment_filename, attachment_mime, attachment_size, attachment_data_b64) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, broadcast_class_label, subject, body, sent_via, email_status, broadcast_group_id, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, reply_to_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
                 ("admin", None, "student", t["id"], (payload.broadcast_filter if target == "broadcast" else None),
                  _bc_class_label,
                  subject, body, sent_via_initial, None, broadcast_group_id,
                  attachment["filename"] if attachment else None,
                  attachment["mime"] if attachment else None,
                  attachment["size"] if attachment else None,
-                 attachment["data_b64"] if attachment else None)
+                 attachment["data_b64"] if attachment else None,
+                 _reply_to_id)
             )
             row = c.fetchone()
             new_id = row["id"] if row else None
             msg_records.append((new_id, t["email"], t["name"]))
+        _q_status_after = None
+        if _reply_to_id is not None:
+            _q_status_after = _question_mark_answered(c, _reply_to_id, _answered_by)
         conn.commit()
         log.info(f"[Messages] admin send target={target} filter={payload.broadcast_filter if target == 'broadcast' else '-'} "
                  f"class={_bc_class_label or '-'} recipients={len(targets)} queued_email={recipients_with_email} "
@@ -56217,6 +56265,8 @@ def admin_send_message(payload: MessageSendRequest, background_tasks: Background
             "broadcast_group_id": broadcast_group_id,
             "warnings": dup_warnings,
             "line": line_status,
+            "reply_to_id": _reply_to_id,
+            "question_status": _q_status_after,
         }
     finally:
         conn.close()
@@ -56301,6 +56351,7 @@ def admin_list_messages(authorization: Optional[str] = Header(None), limit: int 
         c.execute(
             """SELECT m.id, m.sender_id AS from_student_id, m.subject, m.body, m.created_at, m.read_at,
                       m.attachment_filename, m.attachment_mime, m.attachment_size,
+                      m.q_status, m.q_assignee, m.video_title, m.video_at_sec,
                       s.name AS from_student_name, s.grade AS from_student_grade, s.course AS from_student_course
                FROM messages m
                LEFT JOIN students s ON m.sender_id = s.id
@@ -56379,8 +56430,14 @@ def admin_list_messages(authorization: Optional[str] = Header(None), limit: int 
                 "attachment": ({"filename": _i_att_fn, "mime": r["attachment_mime"], "size": r["attachment_size"]} if _i_att_fn else None),
                 "created_at": str(r["created_at"]) if r["created_at"] else None,
                 "read_at": str(r["read_at"]) if r["read_at"] else None,
+                # ❓ [動画の質問 2026-12-03] 返信の有無で決まる状態。NULL = 旧データ (未対応に数えない)
+                "q_status": r["q_status"],
+                "q_assignee": r["q_assignee"],
+                "video_title": r["video_title"],
+                "video_at_sec": r["video_at_sec"],
             })
-        return {"ok": True, "individuals": individuals, "broadcasts": list(groups.values()), "inquiries": inquiries}
+        return {"ok": True, "individuals": individuals, "broadcasts": list(groups.values()), "inquiries": inquiries,
+                "question_counts": _question_counts(c)}
     finally:
         conn.close()
 
@@ -56521,7 +56578,7 @@ def get_my_messages(authorization: Optional[str] = Header(None), limit: int = 50
         # 受信 + 送信 両方を時系列で取得
         c.execute(
             "SELECT id, sender_type, recipient_type, subject, body, sent_via, read_at, created_at, "
-            "attachment_filename, attachment_mime, attachment_size FROM messages "
+            "attachment_filename, attachment_mime, attachment_size, reply_to_id, q_status, video_title FROM messages "
             "WHERE (recipient_type = 'student' AND recipient_id = ?) "
             "   OR (sender_type = 'student' AND sender_id = ?) "
             "ORDER BY created_at DESC LIMIT ?",
@@ -56547,6 +56604,10 @@ def get_my_messages(authorization: Optional[str] = Header(None), limit: int = 50
                 "is_unread": is_unread,
                 "read_at": str(r["read_at"]) if r["read_at"] else None,
                 "created_at": str(r["created_at"]) if r["created_at"] else None,
+                # ❓ [動画の質問 2026-12-03] 返信がどの質問への返事か・自分の質問の状態 (塾長へ回された 等)・動画名
+                "reply_to_id": r["reply_to_id"],
+                "q_status": (r["q_status"] if is_outgoing else None),
+                "video_title": r["video_title"],
                 "attachment": {
                     "filename": r["attachment_filename"],
                     "mime": r["attachment_mime"],
@@ -56583,18 +56644,30 @@ def student_send_message(payload: StudentMessageSendRequest, request: Request, a
         payload.attachment_filename, payload.attachment_mime, payload.attachment_data_b64
     )
 
+    # ❓ [動画の質問 2026-12-03] 「❓ この動画で質問」から来たときの動画名と秒 (任意・どちらも無ければ NULL)
+    video_title = _sanitize_text(payload.video_title, 200) or None
+    video_at_sec = None
+    if payload.video_at_sec is not None:
+        try:
+            video_at_sec = max(0, min(int(payload.video_at_sec), 24 * 3600))
+        except (TypeError, ValueError):
+            video_at_sec = None
+
     conn = db()
     try:
         c = conn.cursor()
+        # 生徒→塾長は送った時点で q_status='open' (未対応)。AI担任が GET /api/admin/questions で拾う
         c.execute(
-            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, attachment_filename, attachment_mime, attachment_size, attachment_data_b64) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+            "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status, attachment_filename, attachment_mime, attachment_size, attachment_data_b64, "
+            "q_status, q_updated_at, video_title, video_at_sec) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,?,?) RETURNING id",
             ("student", student["id"], "admin", None, None,
              subject, body, "in_app", None,
              attachment["filename"] if attachment else None,
              attachment["mime"] if attachment else None,
              attachment["size"] if attachment else None,
-             attachment["data_b64"] if attachment else None)
+             attachment["data_b64"] if attachment else None,
+             "open", video_title, video_at_sec)
         )
         row = c.fetchone()
         msg_id = row["id"] if row else None
@@ -56717,6 +56790,334 @@ def admin_get_message_attachment(msg_id: int, authorization: Optional[str] = Hea
         )
     finally:
         conn.close()
+
+
+# =====================================================================
+# ❓ 動画の質問 (2026-12-03 塾長の決定)
+#   通塾生が塾生アプリのメッセージで「授業動画で分からなかった所」を質問 → AI担任 (Claude の予約タスク・管理者トークン) が
+#   GET /api/admin/questions で拾って POST /api/admin/messages/send (reply_to_id・answered_by='ai') で答える →
+#   難しいものは POST /api/admin/questions/{id}/escalate で塾長へ回す (塾長へ LINE・未設定ならメール)。
+#   状態は messages.q_status ('open' | 'ai_answered' | 'escalated' | 'closed')。★NULL は旧データで未対応に数えない。
+#   質問できるのは通塾生だけ (/api/student/messages/send の権限のまま・講座だけの購入者の入口は作らない)。
+# =====================================================================
+_Q_STATUSES = ("open", "ai_answered", "escalated", "closed")
+_Q_ESCALATE_NOTICE = "escalate_notice"   # 「塾長へ回しました」の返信行の印 (返信の数に入れない)
+_Q_DEFAULT_STUDENT_NOTE = "先生が確認して返します。少し待っていてください。"
+_Q_SELECT_FROM = (
+    "FROM messages m LEFT JOIN students s ON s.id = m.sender_id "
+    "WHERE m.sender_type = 'student' AND m.recipient_type = 'admin'"
+)
+
+
+def _question_counts(c) -> dict:
+    """未対応 (open) と塾長へ回された (escalated) の件数。旧データ (q_status NULL) は数えない。"""
+    out = {"open": 0, "escalated": 0}
+    try:
+        c.execute(
+            "SELECT q_status, COUNT(*) AS n FROM messages WHERE sender_type = 'student' AND recipient_type = 'admin' "
+            "AND q_status IN ('open', 'escalated') GROUP BY q_status"
+        )
+        for r in c.fetchall():
+            out[str(r["q_status"])] = int(r["n"] or 0)
+    except Exception as e:
+        log.warning(f"[Questions] count failed: {type(e).__name__}")
+    return out
+
+
+def _question_mark_answered(c, qid: int, answered_by: str) -> Optional[str]:
+    """質問 qid に返信したときの状態の更新 (commit は呼び出し側)。返り値は更新後の q_status。
+    ai → 'ai_answered'・ceo → 'closed'。ただし AI の返信で、塾長へ回した (escalated)・済み (closed) を下げない
+    (AI担任が同じ質問に答え直しても、塾長の手元から消えない)。旧データ (NULL) に返信したときも状態を付ける。"""
+    c.execute("SELECT q_status FROM messages WHERE id = ?", (int(qid),))
+    row = c.fetchone()
+    cur = row["q_status"] if row else None
+    if answered_by == "ai":
+        if cur in ("escalated", "closed"):
+            return cur
+        new, assignee = "ai_answered", "ai"
+    else:
+        new, assignee = "closed", "ceo"
+    c.execute("UPDATE messages SET q_status = ?, q_assignee = ?, q_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+              (new, assignee, int(qid)))
+    return new
+
+
+def _question_row(c, qid: int):
+    c.execute(
+        "SELECT m.id, m.sender_id, m.subject, m.body, m.q_status, m.video_title, s.grade, s.line_user_id "
+        + _Q_SELECT_FROM + " AND m.id = ?",
+        (int(qid),),
+    )
+    return c.fetchone()
+
+
+@app.get("/api/admin/questions")
+def admin_list_questions(authorization: Optional[str] = Header(None), status: str = "open",
+                         student_id: Optional[int] = None, limit: int = 50, offset: int = 0):
+    """❓ 生徒から塾長への質問の一覧 (AI担任・CEO の「❓ 未対応」)。
+    status: open | ai_answered | escalated | closed | all (all は旧データ NULL も含む)。summary は全体の {open, escalated}。"""
+    _verify_admin_required(authorization)
+    st = (status or "open").strip().lower()
+    if st not in _Q_STATUSES + ("all",):
+        raise HTTPException(status_code=400, detail="status は open / ai_answered / escalated / closed / all")
+    try:
+        limit = max(1, min(int(limit or 50), 200))
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="クエリパラメータが不正です")
+    where, params = "", []
+    if st != "all":
+        where += " AND m.q_status = ?"
+        params.append(st)
+    if student_id is not None:
+        where += " AND m.sender_id = ?"
+        params.append(int(student_id))
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) AS n " + _Q_SELECT_FROM + where, tuple(params))
+        total = int(c.fetchone()["n"] or 0)
+        c.execute(
+            "SELECT m.id, m.sender_id, m.subject, m.body, m.created_at, m.read_at, m.sent_via, "
+            "m.attachment_filename, m.attachment_mime, m.attachment_size, "
+            "m.q_status, m.q_assignee, m.q_escalate_reason, m.q_updated_at, m.video_title, m.video_at_sec, "
+            "s.name AS student_name, s.grade AS student_grade, "
+            "(SELECT COUNT(*) FROM messages r WHERE r.reply_to_id = m.id AND r.sender_type = 'admin' "
+            "  AND COALESCE(r.q_status, '') <> 'escalate_notice') AS reply_count, "
+            "(SELECT MAX(r.created_at) FROM messages r WHERE r.reply_to_id = m.id AND r.sender_type = 'admin' "
+            "  AND COALESCE(r.q_status, '') <> 'escalate_notice') AS last_reply_at "
+            + _Q_SELECT_FROM + where + " ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?",
+            tuple(params) + (limit, offset),
+        )
+        items = []
+        for r in c.fetchall():
+            items.append({
+                "id": r["id"],
+                "student_id": r["sender_id"],
+                "student_name": r["student_name"],
+                "grade": r["student_grade"],
+                "subject": r["subject"],
+                "body": r["body"],
+                "via": r["sent_via"],
+                "has_attachment": bool(r["attachment_filename"]),
+                "attachment": ({"filename": r["attachment_filename"], "mime": r["attachment_mime"],
+                                "size": r["attachment_size"],
+                                "url": f"/api/admin/messages/{r['id']}/attachment"} if r["attachment_filename"] else None),
+                "video_title": r["video_title"],
+                "video_at_sec": r["video_at_sec"],
+                "status": r["q_status"] or "legacy",
+                "assignee": r["q_assignee"],
+                "escalate_reason": r["q_escalate_reason"],
+                "status_updated_at": str(r["q_updated_at"]) if r["q_updated_at"] else None,
+                "created_at": str(r["created_at"]) if r["created_at"] else None,
+                "read_at": str(r["read_at"]) if r["read_at"] else None,
+                "reply_count": int(r["reply_count"] or 0),
+                "last_reply_at": str(r["last_reply_at"]) if r["last_reply_at"] else None,
+            })
+        return {"ok": True, "status": st, "total": total, "limit": limit, "offset": offset,
+                "items": items, "summary": _question_counts(c)}
+    finally:
+        conn.close()
+
+
+class QuestionEscalateRequest(BaseModel):
+    reason: str
+    student_note: Optional[str] = None
+    notify_student: bool = True
+
+
+class QuestionStatusRequest(BaseModel):
+    status: str
+
+
+@app.post("/api/admin/questions/{qid}/escalate")
+def admin_escalate_question(qid: int, payload: QuestionEscalateRequest, request: Request,
+                            authorization: Optional[str] = Header(None)):
+    """❓→🙋 AI担任が答えにくい質問を塾長へ回す。状態 escalated・担当 ceo。
+    生徒にはアプリ内のひとこと (reply_to_id つき・返信の数には入れない) と、LINE 連携済みなら LINE。塾長へ LINE (無ければメール)。
+    すでに escalated なら何も送らず already=true。済み (closed) は 409。"""
+    _check_rate_limit_ip(request, bucket="question_escalate", limit=30, window=60)
+    _verify_admin_required(authorization)
+    reason = _sanitize_text(payload.reason, 500)
+    if not reason:
+        raise HTTPException(status_code=400, detail="reason (塾長へ回す理由) は必須です")
+    note = _sanitize_text(payload.student_note, 1000) or _Q_DEFAULT_STUDENT_NOTE
+    conn = db()
+    try:
+        c = conn.cursor()
+        q = _question_row(c, qid)
+        if not q:
+            raise HTTPException(status_code=404, detail="質問が見つかりません")
+        if q["q_status"] == "escalated":
+            return {"ok": True, "already": True, "status": "escalated"}
+        if q["q_status"] == "closed":
+            raise HTTPException(status_code=409, detail="済みの質問です。開き直すときは status を open にしてください")
+        sid = int(q["sender_id"])
+        c.execute(
+            "UPDATE messages SET q_status = 'escalated', q_assignee = 'ceo', q_escalate_reason = ?, "
+            "q_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (reason, int(qid)),
+        )
+        notice_id = None
+        subj_head = (q["subject"] or "質問").strip()
+        note_subject = _sanitize_text(f"Re: {subj_head}", 200)
+        if payload.notify_student:
+            c.execute(
+                "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, subject, body, sent_via, reply_to_id, q_status) "
+                "VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+                ("admin", None, "student", sid, note_subject, note, "in_app", int(qid), _Q_ESCALATE_NOTICE),
+            )
+            _r = c.fetchone()
+            notice_id = _r["id"] if _r else None
+        conn.commit()
+        grade = (q["grade"] or "").strip()
+        has_line = bool(q["line_user_id"])
+    finally:
+        conn.close()
+    log.info(f"[Questions] escalated qid={qid} student={sid} notice={notice_id}")
+    student_line = None
+    if payload.notify_student and has_line:
+        try:
+            student_line = _admin_message_line_push(sid, note_subject, note)
+        except Exception as e:
+            log.warning(f"[Questions] student LINE failed qid={qid}: {type(e).__name__}")
+            student_line = "failed"
+    head = subj_head[:40]
+    owner_text = (
+        f"🙋 塾長へ回された質問：{('（' + grade + '）') if grade else ''}{head}\n"
+        f"理由：{reason[:300]}\n"
+        f"CEO で見る：{BASE_URL}/ceo.html#questions"
+    )
+    owner = _notify_owner(owner_text, subject=f"🙋 塾長へ回された質問：{head}")
+    return {"ok": True, "already": False, "status": "escalated", "student_notice_id": notice_id,
+            "student_line": student_line, "owner_notify": owner}
+
+
+@app.post("/api/admin/questions/{qid}/status")
+def admin_set_question_status(qid: int, payload: QuestionStatusRequest, authorization: Optional[str] = Header(None)):
+    """❓ 質問の状態を手で変える。塾長が LINE など外で返した質問を 'closed' (済み) にする用
+    (AI担任の日報が返事済みの質問を「見当たらない」と書き続けないため)。'open' で開き直せる。"""
+    _verify_admin_required(authorization)
+    st = (payload.status or "").strip().lower()
+    if st not in ("closed", "open"):
+        raise HTTPException(status_code=400, detail="status は closed または open")
+    conn = db()
+    try:
+        c = conn.cursor()
+        if not _question_row(c, qid):
+            raise HTTPException(status_code=404, detail="質問が見つかりません")
+        c.execute("UPDATE messages SET q_status = ?, q_assignee = ?, q_updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                  (st, ("ceo" if st == "closed" else None), int(qid)))
+        conn.commit()
+        return {"ok": True, "id": int(qid), "status": st, "summary": _question_counts(c)}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------
+# 📲 塾長への LINE 通知 (塾長の LINE の userId)
+#   ① env OWNER_LINE_USER_ID があればそれ。② 無ければ kv_settings 'owner_line_user_id'。
+#   登録: CEO「📲 塾長の LINE で通知を受ける」→ POST /api/admin/owner-line/code (1 回だけ使える 6 桁・30 分) →
+#     塾長が公式 LINE のトークに「塾長通知 123456」と送る → webhook が userId を kv に保存して「✅ 塾長への通知を設定しました」。
+#   ★生徒の連携コード (英数字 24 字・_LINE_CODE_LIKE) と混ざらないよう、日本語の固定の接頭辞「塾長通知」+ 数字 6 桁にする
+#     (日本語を含むので _line_code_candidate は "" を返し、生徒の連携の判定には入らない)。webhook はこの形を最初に見て return。
+#   ★コードは kv にハッシュだけ持つ。間違いが 5 回でそのコードは無効 (総当たり対策)。userId・生徒名はログに出さない。
+# ---------------------------------------------------------------------
+_OWNER_LINE_KV_USER = "owner_line_user_id"
+_OWNER_LINE_KV_CODE = "owner_line_bind_code"
+_OWNER_LINE_CODE_TTL_SEC = 1800
+_OWNER_LINE_CODE_MAX_TRIES = 5
+_OWNER_LINE_PREFIX = "塾長通知"
+_OWNER_LINE_CODE_RE = re.compile(r"^塾長通知[\s:：]*([0-9]{6})$")
+
+
+def _owner_line_user_id() -> str:
+    env = (os.getenv("OWNER_LINE_USER_ID") or "").strip()
+    if env:
+        return env
+    return (_kv_get(_OWNER_LINE_KV_USER) or "").strip()
+
+
+def _owner_line_code_hash(code: str) -> str:
+    return hashlib.sha256(f"owner-line:{code}:{MAGIC_LINK_SECRET}".encode("utf-8")).hexdigest()
+
+
+def _notify_owner(text: str, subject: str = "🙋 塾長へのお知らせ") -> str:
+    """塾長へ知らせる。LINE (userId があり送れたら) → だめならメール (DAILY_SNS_TO_EMAIL / MONITORING_TO_EMAIL)。
+    返り値: 'line' | 'email' | 'none'。"""
+    uid = _owner_line_user_id()
+    if uid and LINE_CHANNEL_ACCESS_TOKEN:
+        try:
+            if _line_push_text(uid, text):
+                return "line"
+        except Exception as e:
+            log.warning(f"[OwnerNotify] LINE push failed: {type(e).__name__}")
+        log.warning("[OwnerNotify] LINE に送れなかったのでメールに切り替えます")
+    admin_to = os.getenv("DAILY_SNS_TO_EMAIL") or os.getenv("MONITORING_TO_EMAIL")
+    if admin_to and RESEND_API_KEY:
+        try:
+            res = _send_message_email(admin_to, subject, text, student_name="塾長")
+            if res.get("sent"):
+                return "email"
+        except Exception as e:
+            log.warning(f"[OwnerNotify] email failed: {type(e).__name__}")
+    return "none"
+
+
+def _owner_line_try_bind(text: str, user_id: Optional[str], reply_token: Optional[str]) -> bool:
+    """LINE の本文が「塾長通知 NNNNNN」の形なら処理して True (呼び出し側はここで return)。それ以外は False。"""
+    s = "".join(ch for ch in unicodedata.normalize("NFKC", text or "") if unicodedata.category(ch) != "Cf").strip()
+    m = _OWNER_LINE_CODE_RE.fullmatch(s)
+    if not m:
+        return False
+    if not user_id:
+        return True   # グループ・ルームなど userId の無い経路は黙る
+    bad = "⚠️ 塾長通知のコードが無効か期限切れです。CEO 画面で発行し直してください。"
+    raw = _kv_get(_OWNER_LINE_KV_CODE)
+    try:
+        st = json.loads(raw) if raw else None
+    except Exception:
+        st = None
+    if not st or not st.get("hash") or float(st.get("exp") or 0) < time.time():
+        log.warning("[OwnerLine] bind rejected: no valid code")
+        _line_reply_text(reply_token, bad)
+        return True
+    if not hmac.compare_digest(str(st["hash"]), _owner_line_code_hash(m.group(1))):
+        st["tries"] = int(st.get("tries") or 0) + 1
+        if st["tries"] >= _OWNER_LINE_CODE_MAX_TRIES:
+            _kv_set(_OWNER_LINE_KV_CODE, "")
+        else:
+            _kv_set(_OWNER_LINE_KV_CODE, json.dumps(st))
+        log.warning(f"[OwnerLine] bind rejected: wrong code (tries={st['tries']})")
+        _line_reply_text(reply_token, bad)
+        return True
+    _kv_set(_OWNER_LINE_KV_CODE, "")          # 1 回だけ
+    _kv_set(_OWNER_LINE_KV_USER, user_id)
+    log.info("[OwnerLine] owner LINE registered")
+    _line_reply_text(reply_token, "✅ 塾長への通知を設定しました。\n塾長へ回された質問などをこの LINE でお知らせします。")
+    return True
+
+
+@app.post("/api/admin/owner-line/code")
+def admin_owner_line_code(authorization: Optional[str] = Header(None)):
+    """📲 塾長の LINE 登録コード (6 桁・30 分・1 回だけ) を発行する。前のコードは無効になる。"""
+    _verify_admin_required(authorization)
+    code = f"{secrets.randbelow(1000000):06d}"
+    _kv_set(_OWNER_LINE_KV_CODE, json.dumps({"hash": _owner_line_code_hash(code),
+                                             "exp": time.time() + _OWNER_LINE_CODE_TTL_SEC, "tries": 0}))
+    return {"ok": True, "code": code, "text_to_send": f"{_OWNER_LINE_PREFIX} {code}",
+            "expires_in_sec": _OWNER_LINE_CODE_TTL_SEC,
+            "env_override": bool((os.getenv("OWNER_LINE_USER_ID") or "").strip())}
+
+
+@app.get("/api/admin/owner-line/status")
+def admin_owner_line_status(authorization: Optional[str] = Header(None)):
+    """📲 塾長の LINE 通知が設定済みか (userId は返さない)。source: env | app | null。"""
+    _verify_admin_required(authorization)
+    env = bool((os.getenv("OWNER_LINE_USER_ID") or "").strip())
+    app_set = bool((_kv_get(_OWNER_LINE_KV_USER) or "").strip())
+    return {"ok": True, "configured": env or app_set, "source": ("env" if env else ("app" if app_set else None)),
+            "line_configured": bool(LINE_CHANNEL_ACCESS_TOKEN)}
 
 
 @app.post("/api/messages/me/{msg_id}/read")

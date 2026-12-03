@@ -837,7 +837,8 @@
         ? '<button class="btn btn-primary lf-vid" data-yt="' + esc(id) + '" data-rid="' + esc(String(r.id || '')) + '">▶ 再生</button>'
         : '<a class="btn btn-primary" href="' + esc(safeHref(r.video_url)) + '" target="_blank" rel="noopener">↗ 開く</a>';
       return '<div class="res-row"><span class="res-icon">🎬</span>'
-        + '<span class="res-name">' + esc(r.title) + sub + watchBadge(r.id) + '</span>' + action + '</div>'
+        + '<span class="res-name">' + esc(r.title) + sub + watchBadge(r.id) + '</span>' + action
+        + '<button type="button" class="btn btn-ghost vid-ask" data-title="' + esc(r.title || '') + '" title="この動画で質問">❓</button></div>'
         + (id ? '<div class="lf-vid-player" hidden></div>' : '');
     }
     function labeledFilesHtml() {
@@ -944,6 +945,10 @@
       toast('ファイルを開けませんでした。アプリを閉じて開き直してください', true);
     }
     function wireSchedule() {
+      // ❓ 解説動画の「この動画で質問」(2026-12-03)
+      scheduleBody.querySelectorAll('button.vid-ask').forEach(function (b) {
+        b.addEventListener('click', function () { askAboutVideo(b.getAttribute('data-title')); });
+      });
       // 🎬 配布ファイル欄の解説動画: その場で YouTube を開閉する (動画タブの ▶ 再生と同じ埋め込み)
       scheduleBody.querySelectorAll('button.lf-vid').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -1133,9 +1138,13 @@
         } else {
           player = '<a class="btn btn-ghost" href="' + esc(safeHref(r.video_url)) + '" target="_blank" rel="noopener">↗ 開く</a>';
         }
+        var askBtn = '<button type="button" class="btn btn-ghost vid-ask" data-title="' + esc(r.title || '') + '">❓ この動画で質問</button>';
         return '<div class="card"><div class="card-title" style="font-size:0.98rem;">🎬 ' + esc(r.title) + '<span class="res-sub">' + dur + '</span>' + watchBadge(r.id) + '</div>'
-          + ctx + '<div class="row-actions">' + player + '</div></div>';
+          + ctx + '<div class="row-actions">' + player + askBtn + '</div></div>';
       }).join('');
+      body.querySelectorAll('.vid-ask').forEach(function (b) {
+        b.addEventListener('click', function () { askAboutVideo(b.getAttribute('data-title')); });
+      });
       body.querySelectorAll('.vid-filter').forEach(function (b) {
         b.addEventListener('click', function () { vidFilter = b.getAttribute('data-k') || 'all'; renderVideos(); });
       });
@@ -1963,8 +1972,11 @@
       var msgs = (d && d.messages) || [];
       var compose = '<div class="compose">'
         + '<div class="block-label">✍️ 塾長にメッセージを送る</div>'
+        + '<div id="msgVideoTag" class="card-meta" hidden></div>'
         + '<label>件名（任意）</label><input id="msgSubject" type="text" placeholder="例: 数学の宿題について">'
         + '<label>本文</label><textarea id="msgBody" style="min-height:70px;" placeholder="質問や連絡を書いてください"></textarea>'
+        // 📎 写真・PDF の添付 (2026-12-03 動画の質問・10MB まで。ノートの写真で質問できる)
+        + '<label>写真・PDF（任意・10MBまで）</label><input id="msgFile" type="file" accept="image/*,application/pdf">'
         + '<div class="row-actions"><button class="btn btn-primary" id="msgSendBtn">送信</button></div></div>';
       var list = msgs.length ? msgs.map(function (m) {
         var out = m.direction === 'out';
@@ -1980,9 +1992,13 @@
           // ★送った日時は naive UTC (サーバの CURRENT_TIMESTAMP)。gdLocalDate で JST にする (以前は文字列を切っただけで 9 時間早く出ていた・2026-10-18)
           + '<div class="msg-head"><span class="msg-from ' + (out ? 'out' : '') + '">' + esc(who) + '</span><span>' + esc(gdLocalDate(m.created_at, true)) + '</span></div>'
           + (m.subject ? ('<div class="msg-subj">' + esc(m.subject) + '</div>') : '')
+          + (out && m.q_status === 'escalated' ? '<div class="card-meta">🙋 先生が確認しています</div>' : '')
           + '<div class="msg-body">' + esc(m.body || '') + '</div>' + att + '</div>';
       }).join('') : '<div class="empty">まだメッセージはありません。上から送ってみましょう。</div>';
       body.innerHTML = compose + '<div class="block-label" style="margin-top:0.3rem;">📨 やりとり</div>' + list;
+      // 🧮 メッセージ本文の数式 ($…$・\(…\)・$$…$$) を KaTeX で表示 (esc() のあと。読めなければ素のテキストのまま)
+      gdApplyMath(body, msgs.map(function (m) { return m.body || ''; }).join('\n'));
+      msgApplyVideoQ();
 
       document.getElementById('msgSendBtn').addEventListener('click', sendMessage);
       body.querySelectorAll('button.msg-att').forEach(function (b) {
@@ -2018,15 +2034,62 @@
       });
       if (msgs.some(function (m) { return m.is_unread; })) updateBadge('msgBadge', 0);
     }
+    // ===================== ❓ この動画で質問 (2026-12-03 塾長の決定) =====================
+    // 動画タブの「❓ この動画で質問」→ メッセージのタブを開き、件名「動画の質問：（動画名）」と動画名 (video_title) を入れる。
+    // 送ると塾長 (AI担任) に「未対応の質問」として届く。メッセージのタブがまだ描かれていなければ、描いたあと (renderMessages) に入れる。
+    var msgVideoPending = null;   // 入れる前の動画名
+    var msgVideoTitle = '';       // 送るときに付ける動画名 (✕ で外せる)
+    function askAboutVideo(title) {
+      msgVideoPending = String(title || '').slice(0, 200) || '授業動画';
+      showTab('messages');
+      msgApplyVideoQ();
+    }
+    function msgApplyVideoQ() {
+      var subj = document.getElementById('msgSubject');
+      var bodyEl = document.getElementById('msgBody');
+      if (msgVideoPending && subj && bodyEl) {
+        msgVideoTitle = msgVideoPending; msgVideoPending = null;
+        subj.value = ('動画の質問：' + msgVideoTitle).slice(0, 200);
+        bodyEl.placeholder = '何分あたりの、どこが分からないかを書いてください（例: 12分ごろの式の変形が分かりません）。ノートの写真も付けられます。';
+        try { bodyEl.focus(); } catch (e) {}
+      }
+      var tag = document.getElementById('msgVideoTag');
+      if (!tag) return;
+      if (!msgVideoTitle) { tag.hidden = true; tag.innerHTML = ''; return; }
+      tag.hidden = false;
+      tag.innerHTML = '🎬 ' + esc(msgVideoTitle) + ' についての質問 <button type="button" class="btn btn-ghost" id="msgVideoClear" style="padding:0.1rem 0.5rem;font-size:0.75rem;">✕</button>';
+      document.getElementById('msgVideoClear').addEventListener('click', function () { msgVideoTitle = ''; msgApplyVideoQ(); });
+    }
+    function readFileB64(file) {
+      return new Promise(function (resolve, reject) {
+        var r = new FileReader();
+        r.onload = function () { resolve(String(r.result).split(',')[1] || ''); };
+        r.onerror = function () { reject(new Error('ファイルを読み込めませんでした')); };
+        r.readAsDataURL(file);
+      });
+    }
     async function sendMessage() {
       var btn = document.getElementById('msgSendBtn');
       var subject = (document.getElementById('msgSubject').value || '').trim();
       var bodyTxt = (document.getElementById('msgBody').value || '').trim();
+      var fileEl = document.getElementById('msgFile');
+      var file = fileEl && fileEl.files && fileEl.files[0];
       if (!bodyTxt) { toast('本文を入力してください', true); return; }
+      if (file && file.size > 10 * 1024 * 1024) { toast('写真・PDF は 10MB までです', true); return; }
+      if (file && !/^image\//.test(file.type || '') && file.type !== 'application/pdf') { toast('付けられるのは写真と PDF だけです', true); return; }
       btn.disabled = true; var orig = btn.textContent; btn.textContent = '送信中…';
       try {
-        await api('/api/student/messages/send', { method: 'POST', body: JSON.stringify({ subject: subject, body: bodyTxt }) });
+        var payload = { subject: subject, body: bodyTxt };
+        if (msgVideoTitle) payload.video_title = msgVideoTitle;
+        if (file) {
+          payload.attachment_filename = file.name || 'photo';
+          payload.attachment_mime = file.type || 'application/octet-stream';
+          payload.attachment_data_b64 = await readFileB64(file);
+        }
+        await api('/api/student/messages/send', { method: 'POST', body: JSON.stringify(payload) });
         document.getElementById('msgSubject').value = ''; document.getElementById('msgBody').value = '';
+        if (fileEl) fileEl.value = '';
+        msgVideoTitle = '';
         toast('送信しました');
         msgLoaded = false; await loadMessages();
       } catch (e) { toast(e.message || '送信に失敗しました', true); }

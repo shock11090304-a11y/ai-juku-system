@@ -2478,6 +2478,11 @@ async function sendMessage() {
     const sid = document.getElementById('msgStudentSelect').value;
     if (!sid) { if (msg) { msg.textContent = '送信先生徒を選択してください'; msg.style.color = '#fca5a5'; } return; }
     payload.student_id = parseInt(sid, 10);
+    // ❓ 質問への返信 (2026-12-03): 「💬 返信」で開いたときだけ。宛先を別の生徒に変えたら付けない (サーバも 400)
+    if (_msgReplyTo && String(_msgReplyTo.sid) === String(sid)) {
+      payload.reply_to_id = _msgReplyTo.qid;
+      payload.answered_by = 'ceo';
+    }
   } else {
     const bf = document.getElementById('msgBroadcastFilter').value;
     payload.broadcast_filter = bf;
@@ -2538,6 +2543,7 @@ async function sendMessage() {
     document.getElementById('msgSubject').value = '';
     document.getElementById('msgBody').value = '';
     if (attachInput) attachInput.value = '';
+    if (payload.reply_to_id) { vqSetReplyTo(null); vqRefresh(); }
     if (attachStatus) attachStatus.textContent = '';
     // 👥 個別選択で送った後は選択をリセット (同じ集団への誤再送を防ぐ / 2026-06-09)
     if (payload.broadcast_filter === 'selected') {
@@ -2576,17 +2582,20 @@ async function loadMessageHistory() {
     let html = '';
     // 📥 受信した申込問い合わせ (最上部に表示)
     if (inquiries.length) {
-      const pending = inquiries.filter(q => !q.is_already_enrolled);
-      const enrolled = inquiries.filter(q => q.is_already_enrolled);
-      html += `<div style="font-size:0.8rem; color:#fbbf24; margin:0.5rem 0; font-weight:700;">📥 受信した申込問い合わせ (${inquiries.length} 件 / 未対応 ${pending.length})</div>`;
+      // ❓ 2026-12-03: 「未対応」は返信の有無 (q_status) で数える。以前は「加入済みでない」を未対応と数えていた。
+      //   旧データ (q_status なし) は数えない。全体の件数はサーバの question_counts (この 200 件の外も含む)。
+      const qc = data.question_counts || {};
+      const pendingN = (qc.open != null) ? qc.open : inquiries.filter(q => q.q_status === 'open').length;
+      const escN = (qc.escalated != null) ? qc.escalated : inquiries.filter(q => q.q_status === 'escalated').length;
+      html += `<div style="font-size:0.8rem; color:#fbbf24; margin:0.5rem 0; font-weight:700;">📥 受信した申込問い合わせ (${inquiries.length} 件 / 未対応 ${pendingN}${escN ? ` / 🙋 塾長へ ${escN}` : ''})</div>`;
       html += inquiries.map(q => {
-        const enrolledBadge = q.is_already_enrolled
-          ? '<span style="background:rgba(134,239,172,0.18); color:#86efac; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">✅ 加入済み</span>'
-          : '<span style="background:rgba(251,191,36,0.18); color:#fbbf24; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">🟡 未対応</span>';
+        const enrolledBadge = (q.is_already_enrolled
+          ? '<span style="background:rgba(134,239,172,0.18); color:#86efac; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">✅ 加入済み</span> '
+          : '') + vqStatusBadge(q.q_status);
         const actionBtn = q.is_already_enrolled
           ? ''
           : `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-q-id="${escapeHtml(String(q.id))}" class="msg-approve-btn" style="background:linear-gradient(135deg,#10b981,#34d399); color:#fff; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">✅ 加入させる</button>`;
-        const replyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}" class="msg-reply-btn" style="background:rgba(99,102,241,0.2); color:#c7d2fe; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem;">💬 返信</button>`;
+        const replyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}" data-q-id="${escapeHtml(String(q.id))}" data-q-subj="${escapeHtml(q.subject || '')}" class="msg-reply-btn" style="background:rgba(99,102,241,0.2); color:#c7d2fe; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem;">💬 返信</button>`;
         const aiReplyBtn = `<button data-sid="${escapeHtml(String(q.from_student_id))}" data-name="${escapeHtml(q.from_student_name || '')}" data-context="${escapeHtml(q.body || '')}" class="msg-ai-reply-btn" style="background:linear-gradient(135deg,#a78bfa,#ec4899); color:#fff; border:0; padding:0.4rem 0.9rem; border-radius:8px; cursor:pointer; font-size:0.78rem; font-weight:700;">🤖 AI 返信案</button>`;
         // 📎 生徒からの添付 (API は attachment={filename,mime,size} を返すが旧 UI は無視していて
         // 「生徒から送られてきたファイルが見れない」状態だった (塾長報告 2026-06-12)。
@@ -2745,6 +2754,9 @@ async function loadMessageHistory() {
         }
         const subj = document.getElementById('msgSubject');
         if (subj && !subj.value) subj.value = `Re: お問い合わせの件 (${name || ''})`;
+        // ❓ 返信を元の質問に結ぶ (送ると q_status が closed になる)
+        const qid = btn.getAttribute('data-q-id');
+        if (qid) vqSetReplyTo({ qid: parseInt(qid, 10), sid: sid, name: name, subject: btn.getAttribute('data-q-subj') || '' });
         const body = document.getElementById('msgBody');
         if (body) body.focus();
         // フォームまでスクロール
@@ -3295,4 +3307,220 @@ document.addEventListener('DOMContentLoaded', () => {
       if (statusEl) statusEl.innerHTML = '<span style="color:#94a3b8;">🔄 自動取得タイムアウト — 認証後に「状態更新」ボタンを押してください</span>';
     }
   }, 300);
+});
+
+// ==========================================================================
+// ❓ 動画の質問 (2026-12-03 塾長の決定)
+//   画面上部のバッジ「❓ 未対応 N件・🙋 塾長へ回された M件」(GET /api/admin/questions の summary)。
+//   押すと質問の一覧 (状態で絞る・本文・添付・💬 返信・✅ 済みにする)。返信は個別送信フォームに reply_to_id を入れて開く。
+//   📲 塾長の LINE で通知を受ける: POST /api/admin/owner-line/code → 塾長が公式 LINE に「塾長通知 NNNNNN」を送る。
+//   名前・本文・件名はすべて escapeHtml を通す。
+// ==========================================================================
+let _msgReplyTo = null;   // {qid, sid, name, subject} 「💬 返信」で開いた質問
+const VQ_STATUS_LABEL = {
+  open: ['❓ 未対応', '#fbbf24', 'rgba(251,191,36,0.18)'],
+  ai_answered: ['🤖 AIが回答', '#7dd3fc', 'rgba(125,211,252,0.15)'],
+  escalated: ['🙋 塾長へ', '#f9a8d4', 'rgba(236,72,153,0.2)'],
+  closed: ['✅ 済み', '#86efac', 'rgba(134,239,172,0.15)'],
+};
+
+function vqStatusBadge(st) {
+  const v = VQ_STATUS_LABEL[st];
+  if (!v) return '';   // 旧データ (q_status なし) は印を出さない
+  return `<span style="background:${v[2]}; color:${v[1]}; padding:0.15rem 0.5rem; border-radius:999px; font-size:0.7rem; font-weight:700;">${v[0]}</span>`;
+}
+
+function vqFmtSec(sec) {
+  const n = Number(sec);
+  if (!isFinite(n) || n < 0) return '';
+  const m = Math.floor(n / 60), s = Math.floor(n % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function vqSetReplyTo(r) {
+  _msgReplyTo = r;
+  let el = document.getElementById('vqReplyNote');
+  const form = document.getElementById('msgBody');
+  if (!el && form && form.parentElement) {
+    el = document.createElement('div');
+    el.id = 'vqReplyNote';
+    el.style.cssText = 'margin:0.3rem 0; font-size:0.78rem; color:#c7d2fe;';
+    form.parentElement.insertBefore(el, form);
+  }
+  if (!el) return;
+  if (!r) { el.innerHTML = ''; return; }
+  el.innerHTML = `💬 質問への返信: ${escapeHtml(r.subject || '(件名なし)')} — 送ると「✅ 済み」になります `
+    + '<button type="button" id="vqReplyCancel" style="background:none; border:1px solid rgba(255,255,255,0.2); color:#a1a1aa; border-radius:6px; padding:0.1rem 0.5rem; cursor:pointer; font-size:0.72rem;">結ばない</button>';
+  const cancel = document.getElementById('vqReplyCancel');
+  if (cancel) cancel.addEventListener('click', () => vqSetReplyTo(null));
+}
+
+async function vqLoadSummary() {
+  const badge = document.getElementById('vqBadge');
+  if (!badge || !window.AdminAuth || !window.AdminAuth.getToken()) return;
+  try {
+    const res = await window.AdminAuth.fetch('/api/admin/questions?status=open&limit=1');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    const s = d.summary || {};
+    const o = Number(s.open || 0), e = Number(s.escalated || 0);
+    badge.innerHTML = `❓ 未対応 <b>${o}</b>件・🙋 塾長へ回された <b>${e}</b>件`;
+    badge.style.borderColor = e > 0 ? 'rgba(236,72,153,0.7)' : (o > 0 ? 'rgba(251,191,36,0.6)' : 'rgba(255,255,255,0.15)');
+  } catch (err) {
+    badge.textContent = '❓ 質問: 読み込めませんでした';
+  }
+}
+
+async function vqLoadList() {
+  const el = document.getElementById('vqList');
+  if (!el) return;
+  const st = (document.getElementById('vqFilter') || {}).value || 'open';
+  el.innerHTML = '<div style="color:#71717a; padding:0.8rem;">読み込み中...</div>';
+  try {
+    const res = await window.AdminAuth.fetch(`/api/admin/questions?status=${encodeURIComponent(st)}&limit=100`);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    const items = d.items || [];
+    if (!items.length) { el.innerHTML = '<div style="color:#71717a; padding:0.8rem;">該当する質問はありません</div>'; return; }
+    el.innerHTML = items.map(q => {
+      const vid = q.video_title
+        ? `<div style="font-size:0.78rem; color:#a5b4fc; margin-bottom:0.3rem;">🎬 ${escapeHtml(q.video_title)}${q.video_at_sec != null ? ` ・ ${escapeHtml(vqFmtSec(q.video_at_sec))} あたり` : ''}</div>` : '';
+      const reason = q.escalate_reason
+        ? `<div style="font-size:0.78rem; color:#f9a8d4; margin-top:0.3rem;">🙋 回した理由: ${escapeHtml(q.escalate_reason)}</div>` : '';
+      const att = q.attachment
+        ? `<button type="button" class="vq-att" data-id="${escapeHtml(String(q.id))}" style="background:rgba(99,102,241,0.25); color:#c7d2fe; border:0; padding:0.3rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.75rem; font-weight:700;">📎 ${escapeHtml(q.attachment.filename || '添付')} を開く</button>` : '';
+      const done = q.status === 'closed'
+        ? `<button type="button" class="vq-status" data-id="${escapeHtml(String(q.id))}" data-st="open" style="background:none; border:1px solid rgba(255,255,255,0.2); color:#a1a1aa; padding:0.3rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.75rem;">↩️ 開き直す</button>`
+        : `<button type="button" class="vq-status" data-id="${escapeHtml(String(q.id))}" data-st="closed" style="background:rgba(16,185,129,0.25); color:#86efac; border:0; padding:0.3rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.75rem; font-weight:700;">✅ 済みにする</button>`;
+      const reply = `<button type="button" class="vq-reply" data-id="${escapeHtml(String(q.id))}" data-sid="${escapeHtml(String(q.student_id))}" data-name="${escapeHtml(q.student_name || '')}" data-subj="${escapeHtml(q.subject || '')}" style="background:rgba(99,102,241,0.2); color:#c7d2fe; border:0; padding:0.3rem 0.7rem; border-radius:6px; cursor:pointer; font-size:0.75rem;">💬 返信</button>`;
+      const replies = q.reply_count ? `<span style="color:#71717a; font-size:0.72rem;">返信 ${q.reply_count} 件${q.last_reply_at ? `（最後 ${escapeHtml(_msgFmtJst(q.last_reply_at))}）` : ''}</span>` : '';
+      return `<div style="background:rgba(255,255,255,0.04); border-left:3px solid ${(VQ_STATUS_LABEL[q.status] || ['', '#71717a'])[1]}; border-radius:8px; padding:0.75rem; margin-bottom:0.55rem;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.3rem;">
+          <div style="font-weight:700; color:#e4e4e7; font-size:0.88rem;">${escapeHtml(q.student_name || '?')}${q.grade ? ` <span style="color:#71717a; font-size:0.72rem;">(${escapeHtml(q.grade)})</span>` : ''} ${vqStatusBadge(q.status)}${q.via === 'line' ? ' <span style="font-size:0.7rem; color:#86efac;">📱LINE</span>' : ''}</div>
+          <div style="font-size:0.72rem; color:#71717a;">${escapeHtml(_msgFmtJst(q.created_at))}</div>
+        </div>
+        ${vid}
+        ${q.subject ? `<div style="font-size:0.82rem; color:#f9a8d4; margin-bottom:0.25rem;">${escapeHtml(q.subject)}</div>` : ''}
+        <div style="font-size:0.84rem; color:#d4d4d8; white-space:pre-wrap; background:rgba(0,0,0,0.25); border-radius:6px; padding:0.45rem 0.6rem;">${escapeHtml(q.body || '')}</div>
+        ${reason}
+        <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap; margin-top:0.45rem;">${reply}${done}${att}${replies}</div>
+      </div>`;
+    }).join('');
+    el.querySelectorAll('.vq-reply').forEach(b => b.addEventListener('click', () => vqOpenReply({
+      qid: parseInt(b.getAttribute('data-id'), 10), sid: b.getAttribute('data-sid'),
+      name: b.getAttribute('data-name'), subject: b.getAttribute('data-subj') })));
+    el.querySelectorAll('.vq-status').forEach(b => b.addEventListener('click', async () => {
+      const st2 = b.getAttribute('data-st');
+      if (st2 === 'closed' && !confirm('この質問を「済み」にしますか？（LINE などで返したとき用。生徒には何も送りません）')) return;
+      b.disabled = true;
+      try {
+        const r = await window.AdminAuth.fetch(`/api/admin/questions/${encodeURIComponent(b.getAttribute('data-id'))}/status`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: st2 }) });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        vqRefresh();
+      } catch (err) { alert('変更できませんでした: ' + (err.message || err)); b.disabled = false; }
+    }));
+    el.querySelectorAll('.vq-att').forEach(b => b.addEventListener('click', async () => {
+      // 写真・PDF は新しいタブで見る (先にタブを開いてから中身を入れる = ポップアップ止めを避ける)
+      const tab = window.open('', '_blank');
+      try {
+        const r = await window.AdminAuth.fetch(`/api/admin/messages/${encodeURIComponent(b.getAttribute('data-id'))}/attachment`);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const url = URL.createObjectURL(await r.blob());
+        if (tab) tab.location.href = url; else window.location.assign(url);
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } catch (err) {
+        if (tab) tab.close();
+        alert('添付を開けませんでした: ' + (err.message || err));
+      }
+    }));
+  } catch (err) {
+    el.innerHTML = `<div style="color:#fca5a5; padding:0.8rem;">エラー: ${escapeHtml(err.message || '')}</div>`;
+  }
+}
+
+function vqOpenReply(r) {
+  switchMsgTab('student');
+  const sel = document.getElementById('msgStudentSelect');
+  if (sel) {
+    sel.value = String(r.sid);
+    if (sel.value !== String(r.sid)) {
+      const opt = document.createElement('option');
+      opt.value = String(r.sid);
+      opt.textContent = r.name || `生徒ID ${r.sid}`;
+      opt.selected = true;
+      sel.insertBefore(opt, sel.firstChild ? sel.firstChild.nextSibling : null);
+    }
+  }
+  const subj = document.getElementById('msgSubject');
+  if (subj) subj.value = ('Re: ' + (r.subject || '質問')).slice(0, 200);
+  vqSetReplyTo(r);
+  const sec = document.getElementById('messagesSection');
+  if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const body = document.getElementById('msgBody');
+  if (body) setTimeout(() => body.focus(), 400);
+}
+
+async function vqLoadOwnerLine() {
+  const el = document.getElementById('vqOwnerLineStatus');
+  if (!el) return;
+  try {
+    const r = await window.AdminAuth.fetch('/api/admin/owner-line/status');
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    el.textContent = d.configured
+      ? (d.source === 'env' ? '✅ 通知先は設定済み（環境変数）' : '✅ 塾長の LINE に通知します')
+      : '未設定（塾長へ回された質問はメールで届きます）';
+  } catch (err) { el.textContent = ''; }
+}
+
+async function vqIssueOwnerLineCode() {
+  const out = document.getElementById('vqOwnerLineCode');
+  try {
+    const r = await window.AdminAuth.fetch('/api/admin/owner-line/code', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    if (out) out.innerHTML = `公式 LINE のトークに、塾長の LINE から <b style="color:#fff; font-size:1.05rem;">${escapeHtml(d.text_to_send)}</b> と送ってください（30分以内・1回だけ）。`
+      + (d.env_override ? '<br><span style="color:#fbbf24;">※ 環境変数 OWNER_LINE_USER_ID が設定されているので、そちらが優先されます。</span>' : '');
+  } catch (err) {
+    if (out) out.textContent = '発行できませんでした: ' + (err.message || err);
+  }
+}
+
+function vqRefresh() {
+  vqLoadSummary();
+  const sec = document.getElementById('questionsSection');
+  if (sec && !sec.hidden) vqLoadList();
+}
+
+function vqTogglePanel(show) {
+  const sec = document.getElementById('questionsSection');
+  if (!sec) return;
+  sec.hidden = (show === undefined) ? !sec.hidden : !show;
+  if (!sec.hidden) {
+    vqLoadList(); vqLoadOwnerLine();
+    sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const badge = document.getElementById('vqBadge');
+  if (!badge) return;
+  badge.addEventListener('click', () => vqTogglePanel());
+  const f = document.getElementById('vqFilter');
+  if (f) f.addEventListener('change', vqLoadList);
+  const rb = document.getElementById('vqRefreshBtn');
+  if (rb) rb.addEventListener('click', vqRefresh);
+  const ob = document.getElementById('vqOwnerLineBtn');
+  if (ob) ob.addEventListener('click', vqIssueOwnerLineCode);
+  const start = (retries = 50) => {
+    if (window.AdminAuth && window.AdminAuth.getToken()) {
+      vqLoadSummary();
+      if (location.hash === '#questions') vqTogglePanel(true);
+      setInterval(vqLoadSummary, 5 * 60 * 1000);
+    } else if (retries > 0) {
+      setTimeout(() => start(retries - 1), 300);
+    }
+  };
+  start();
 });

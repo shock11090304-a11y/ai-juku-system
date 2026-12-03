@@ -266,6 +266,14 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
 - 3日ドリル (`_weakness_routine_plan`): 弱点の正答率が `_ROUTINE_LOW_ACCURACY_EASY_BELOW` (0.5) 未満なら 基礎+標準 から出す (高校生・中3)。在庫が足りなければ学年どおりのレベルで選び直す。テストは `test_weakness_routine_auto_delivery.py` の [13]。
 - `POST /api/admin/messages/send` に `send_line` (個別だけ・一斉は 400)。LINE 連携済みならアプリ内と同じ文面を LINE でも送り、応答の `line` に sent / failed / not_linked / quota_low / not_configured。月の残りが `LINE_ADVICE_QUOTA_RESERVE` (既定 50) 以下なら送らない (2026-10-12〜 月の上限で 429 になった)。`GET /api/admin/line/quota` で今月の通数。テストは `test_admin_message_line.py`。
 
+### 動画の質問（2026-12-03 塾長の決定）
+- 通塾生が塾生アプリのメッセージで授業動画の分からない所を質問 → AI担任 (Claude の予約タスク・管理者トークン) が答える → 難しいものは塾長へ回す。質問できるのは通塾生だけ (`/api/student/messages/send` の権限のまま・講座だけの購入者の入口は作らない・AIなし枠の許可集合は不変)。
+- 状態は `messages.q_status`: 生徒→塾長は送った時点で `open` (LINE の「質問」も)。`POST /api/admin/messages/send` に `reply_to_id` (その生徒から塾長宛の質問だけ・違えば 400・個別だけ) と `answered_by` (`ai`|`ceo`・既定 ceo) → `ai_answered` / `closed`。★AI の返信は `escalated`・`closed` を下げない。★**既存の行 (NULL) は旧データ = 未対応に数えない** (CEO・一覧 API とも。`status=all` にだけ `legacy` で出る)。
+- AI担任の API: `GET /api/admin/questions?status=open|escalated|ai_answered|closed|all&student_id=&limit=&offset=` (要約 `summary {open, escalated}`・添付は `/api/admin/messages/{id}/attachment`)、`POST /api/admin/questions/{id}/escalate {reason, student_note?, notify_student?}` (生徒へアプリ内のひとこと=返信行 `q_status='escalate_notice'`・返信の数に入れない・連携済みなら LINE、塾長へ LINE→無ければメール。2 回目は `already`・済みは 409)、`POST /api/admin/questions/{id}/status {closed|open}` (塾長が LINE など外で返したとき)。
+- 塾長の LINE: env `OWNER_LINE_USER_ID` が優先、無ければ kv `owner_line_user_id`。CEO「❓ 未対応」→「📲 塾長の LINE で通知を受ける」で 6 桁・30 分・1 回だけのコード → 塾長が公式 LINE に「塾長通知 NNNNNN」と送る (webhook が最初に見て return。日本語の接頭辞なので生徒の連携コード `_LINE_CODE_LIKE` とは混ざらない・間違い 5 回でコード無効)。userId・生徒名はログにも塾長への文にも出さない。
+- 画面: CEO 上部のバッジ「❓ 未対応 N件・🙋 塾長へ回された M件」(ceo.js の `vq*`)・「受信した申込問い合わせ」の未対応は `q_status` で数える (前は「加入済みでない」)。class.html のメッセージに写真・PDF の添付と「❓ この動画で質問」(動画タブ・配布ファイル欄の解説動画)・本文の数式 (KaTeX)。mypage の受信箱も数式。
+- 回帰テスト `scripts/health_check/test_video_questions.py` (CI `server-tests.yml`)。
+
 ### 高校の国語 (古文)・理科・社会のドリル (2026-11-17・AI 担任のため)
 塾長「高校の社会・理科・国語の問題も、いまから作って」。`seed-data/kosei_{kokugo,chemistry,physics,biology,social}_pool_v1.json`
 (科目 japanese / chemistry / physics / biology / social・出典 `kosei-kokugo-v1` / `kosei-chem-v1` / `kosei-phys-v1` / `kosei-bio-v1` / `kosei-social-v1`)。
