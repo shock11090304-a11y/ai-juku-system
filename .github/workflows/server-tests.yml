@@ -322,6 +322,13 @@ jobs:
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_ep1_eikenp1_course.py
 
+      # 📐 高校数学 文系の基礎講座 見放題パス (/api/hm1/checkout・hm1_purchases・先着30名・視聴は2027-03-31まで) (2026-12-04)。Stripe とメールは偽物。
+      - name: 数学の見放題パス 決済と視聴 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_hm1_mathbasic_pass.py
+
       # 📺 月額講座「再生リストから取り込む」(2026-10-05)。YouTube (class_recording_assign.http_get) とメールは偽物。
       - name: 月額講座 再生リスト取り込み 回帰テスト
         if: ${{ !cancelled() }}

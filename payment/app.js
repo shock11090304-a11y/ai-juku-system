@@ -5578,6 +5578,10 @@ function chargesToRows(charges) {
   const eikenp1 = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-eikenp1'));
   if (eikenp1.length) console.info(`stripe import: 英検準1級講座の決済 ${eikenp1.length} 件は除外 (月謝ではない)`);
   charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-eikenp1'));
+  // 📐 高校数学 文系の基礎講座 見放題パスの買い切り (metadata.system=juku-payment-mathbasic) も月謝ではない (2026-12-04)
+  const mathbasic = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-mathbasic'));
+  if (mathbasic.length) console.info(`stripe import: 数学の見放題パスの決済 ${mathbasic.length} 件は除外 (月謝ではない)`);
+  charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-mathbasic'));
   return charges.map(c => {
     const d = new Date((c.created || 0) * 1000);
     const yyyy = d.getFullYear();
