@@ -2,7 +2,7 @@
 """📚 塾HP の PDF 教材の直販 (/api/nm/checkout・本体 webhook の記録・視聴ページでの受け取り・返金) の回帰テスト。
 in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネットワーク不要)。数学の見放題パス (test_hm1_mathbasic_pass.py) と同じ形。
 
-  A. 商品表: 55 点・note と同じ値段・キーが他の講座と重ならない・materials-data.js と同じ id と値段
+  A. 商品表: 57 点・note と同じ値段・キーが他の講座と重ならない・materials-data.js と同じ id と値段
   B. 決済の入口: 販売開始前は閉じる・受け取りの登録の無い教材は売らない・フォーム送信 → Stripe へ 303・だめなときは日本語の HTML
   C. 記録: 1 行・案内メール・再送で増えない・テストモードは記録しない・記録失敗は False・セットはレベル単品のキーも付く
   D. 受け取り: 教材だけの人もログインできる・PDF だけの行 (YouTube なし) を登録できる・/me に教材と期限・期限後は見られない
@@ -129,7 +129,7 @@ def main():
 
     # ---- A. 商品表 ----
     P = mod.NM_PRODUCTS
-    check("A1. 55 点・値段は 200〜2,980 円の整数", len(P) == 55 and all(isinstance(v["price"], int) and 200 <= v["price"] <= 2980 for v in P.values()), len(P))
+    check("A1. 57 点・値段は 200〜2,980 円の整数", len(P) == 57 and all(isinstance(v["price"], int) and 200 <= v["price"] <= 2980 for v in P.values()), len(P))
     check("A2. キーは nm- で始まり、月額・講習・過去問・英検・数学と重ならない",
           all(k.startswith("nm-") and k not in mod.COURSE_KEYS and k not in mod.KT_COURSES and not mod._winter_is_video_key(k)
               and k not in (mod.EP1_COURSE_KEY, mod.EP2_COURSE_KEY, mod.HM1_COURSE_KEY) for k in P))
@@ -143,7 +143,7 @@ def main():
     mism = [k for k, v in P.items() if k[3:] in ids and int(ids[k[3:]]) != v["price"]]
     check("A5. materials-data.js にある教材は id と値段がサーバと同じ", not mism, mism)
     missing = [k for k in P if k[3:] not in ids]
-    check("A6. 55 点すべてが materials-data.js に載っている", not missing, missing)
+    check("A6. 57 点すべてが materials-data.js に載っている", not missing, missing)
 
     # ---- B. 決済の入口 ----
     def post_form(fields):
@@ -280,7 +280,7 @@ def main():
     set_today("2026-12-10")
     lst = client.get("/api/admin/course/videos", headers=ADMIN).json()
     nmc = {c["key"]: c["active_members"] for c in lst.get("nm_courses", [])}
-    check("D7. CEO の一覧に教材の直販の講座 (購入者の数)", len(nmc) == 55 and nmc.get("nm-kobun-template") == 2 and nmc.get("nm-kokan-lv1") == 2, (nmc.get("nm-kobun-template"), nmc.get("nm-kokan-lv1")))
+    check("D7. CEO の一覧に教材の直販の講座 (購入者の数)", len(nmc) == 57 and nmc.get("nm-kobun-template") == 2 and nmc.get("nm-kokan-lv1") == 2, (nmc.get("nm-kobun-template"), nmc.get("nm-kokan-lv1")))
 
     # ---- E. 二重払い ----
     n0 = len(fake.created)
