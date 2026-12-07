@@ -256,3 +256,15 @@ noscript .wrap{display:block;padding:2rem 22px}
   html{scroll-behavior:auto}
   .btn{transition:none}
 }
+
+/* 2026-12-07 塾HP での直販の購入欄 (material.html#buy) */
+.buyform{max-width:560px;background:#fff;border:1px solid rgba(13,31,60,.15);border-radius:14px;padding:1.2rem 1.3rem;display:grid;gap:.6rem}
+.buyform label{font-weight:700;color:var(--navy)}
+.buyform input[type=email]{width:100%;box-sizing:border-box;font-size:16px;padding:.7rem .8rem;border:1px solid rgba(13,31,60,.3);border-radius:10px}
+.buyform label.agree{font-weight:400;font-size:.9rem;display:flex;gap:.5rem;align-items:flex-start}
+.buyform label.agree input{margin-top:.25rem}
+.buyform .fine{font-size:.82rem;color:#555;margin:0}
+.buyform .acts{margin-top:.3rem}
+.buyform button{border:0;cursor:pointer;font-family:inherit}
+.thanks-box{max-width:640px;margin:0 auto;background:#fff;border:1px solid rgba(13,31,60,.15);border-radius:14px;padding:1.4rem 1.5rem}
+.thanks-box ol{padding-left:1.2rem;line-height:1.9}

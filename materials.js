@@ -12,6 +12,17 @@
  */
 (function () {
   'use strict';
+  /* 2026-12-07 塾長「note で売っている教材を全て塾の HP で売って」: 塾HP での直販 (Stripe・受け取りは視聴ページ) を足した。
+   *   サーバの GET /api/nm/status が on_sale かつ ready に id がある教材だけ「このページで購入」(メール→決済) を出す。
+   *   そうでない (販売開始前・受け取りの準備中・読み込みに失敗) ときは、今までどおり note の購入ボタン。note の販売も続ける。
+   *   金額の正はサーバ (NM_PRODUCTS)。materials-data.js の price と食い違う教材は直販を出さない。 */
+  var HP = { on_sale: false, ready: {}, prices: {} };
+  var HP_RECEIVE = [
+    'メールアドレスを入れて「カードで購入する」を押すと、決済画面（Stripe）に移ります。お支払いはクレジットカードで1回だけです（価格は税込）。',
+    'お支払いのあと、入力したメールアドレスに「受け取りのページ」のログインリンクが届きます。そのページの「📄 教材（PDF）」から PDF を開いて保存・印刷してください（解説動画つきの教材は同じページで再生できます）。',
+    '受け取りのページは 2030年3月31日まで、何度でも開けます。リンクの期限が切れたら、受け取りのページでお支払いに使ったメールアドレスを入れると新しいリンクが届きます。',
+    'デジタル教材のため、お支払い後のお客様のご都合によるキャンセル・返金はできません（二重決済や、当塾の不備で受け取れない場合は返金します）。詳しくは特定商取引法に基づく表記をご覧ください。'
+  ];
   var ITEMS = window.MATERIALS || [];
   var STORES = window.MATERIALS_STORES || {};
   var SUBJECTS = window.MATERIALS_SUBJECTS || [];
@@ -89,8 +100,17 @@
       ' data-track="sample" data-id="' + esc(m.id) + '" data-from="' + from + '"' +
       (ext ? '' : ' type="application/pdf"');
   }
+  function canBuyHp(m) {
+    return HP.on_sale && !!HP.ready[m.id] && Number.isInteger(m.price) && m.price > 0 && HP.prices[m.id] === m.price && m.status === 'on_sale';
+  }
   function buyHtml(m, from, cls) {
     cls = cls || 'btn btn-gold';
+    if (canBuyHp(m)) {
+      // 直販: 一覧・下部バーは詳細の購入欄へ、詳細では購入欄へ移動する
+      var href = from === 'list' ? detailUrl(m) + '#buy' : '#buy';
+      return '<a class="' + cls + '" href="' + href + '" data-track="buy" data-id="' + esc(m.id) + '" data-store="hp" data-from="' + from + '">購入する' +
+        (from === 'list' ? '<span class="sr-only">：' + esc(m.name) + '</span>' : '') + '</a>';
+    }
     if (!canBuy(m)) {
       return '<span class="' + cls + '" aria-disabled="true">販売準備中</span>';
     }
@@ -100,6 +120,7 @@
       esc(st.buyLabel) + '<span class="sr-only">' + (from === 'list' ? '：' + esc(m.name) : '') + '（新しいタブで開きます）</span></a>';
   }
   function statusHtml(m) {
+    if (canBuyHp(m)) return '<span class="status on">販売中</span>';
     return canBuy(m)
       ? '<span class="status on">販売中・' + esc(storeOf(m).name) + '</span>'
       : '<span class="status prep">販売準備中</span>';
@@ -107,6 +128,13 @@
   function priceHtml(m) {
     if (!(Number.isInteger(m.price) && m.price > 0)) return '<span class="price" style="font-size:1rem">価格未定</span>';
     return '<span class="price">' + yen(m.price) + '円<small>（税込）</small></span>';
+  }
+  function appId() {   // 申込の控え (サーバの _WINTER_APP_ID_RE と同じ形: 英数字とハイフン)
+    try {
+      var s = sessionStorage.getItem('nm_app_id');
+      if (!s) { s = 'NM-' + Math.random().toString(36).slice(2, 10); sessionStorage.setItem('nm_app_id', s); }
+      return s;
+    } catch (e) { return ''; }
   }
   function detailUrl(m) { return 'material.html?id=' + encodeURIComponent(m.id); }
   function list(items, cls) {
@@ -258,12 +286,31 @@
           '</div>' +
           '<div class="meta">' +
             (m.format ? '<div><b>形式</b>：' + esc(m.format) + '</div>' : '') +
-            (canBuy(m) ? '<div>お支払いと教材のお渡しは ' + esc(st.name) + ' で行います。</div>' : '<div>販売の準備ができしだい、このページでご案内します。</div>') +
+            (canBuyHp(m) ? '<div>このページでカード決済して、受け取りのページ（メールでご案内）から PDF を保存します。</div>'
+              : canBuy(m) ? '<div>お支払いと教材のお渡しは ' + esc(st.name) + ' で行います。</div>' : '<div>販売の準備ができしだい、このページでご案内します。</div>') +
           '</div>' +
         '</aside>' +
       '</div>';
 
     var html = '';
+    // 直販の購入欄 (メールアドレス → POST /api/nm/checkout → Stripe)。ふつうのフォーム送信 (同じ画面で決済へ)
+    if (canBuyHp(m)) {
+      var canceled = false;
+      try { canceled = new URLSearchParams(location.search).get('canceled') === '1'; } catch (e) {}
+      html += '<section class="sec" id="buy"><div class="wrap"><div class="sec-head"><h2>このページで購入する</h2></div>' +
+        '<form class="buyform" method="post" action="/api/nm/checkout" accept-charset="UTF-8">' +
+          (canceled ? '<p class="fine" role="status">お支払いは完了していません。もう一度お進みいただけます。</p>' : '') +
+          '<p><b>' + esc(m.name) + '</b>　' + yen(m.price) + '円（税込）</p>' +
+          '<input type="hidden" name="items" value="nm-' + esc(m.id) + '">' +
+          '<input type="hidden" name="app_id" value="' + esc(appId()) + '">' +
+          '<label for="buyEmail">受け取り用のメールアドレス</label>' +
+          '<input id="buyEmail" name="email" type="email" required autocomplete="email" inputmode="email" placeholder="example@example.com">' +
+          '<p class="fine">このアドレスに受け取りのページのログインリンクが届きます。携帯会社のメールは届かないことがあるので、Gmail などをおすすめします。</p>' +
+          '<label class="agree"><input type="checkbox" required> <a class="inline-link" href="legal.html#tokusho-materials" target="_blank" rel="noopener">特定商取引法に基づく表記</a>（返金の扱い）と「ご利用について」を確認しました</label>' +
+          '<div class="acts"><button type="submit" class="btn btn-gold" data-track="buy" data-id="' + esc(m.id) + '" data-store="hp" data-from="form">カードで購入する（' + yen(m.price) + '円）</button></div>' +
+          (isHttps(m.buyUrl) && m.store === 'note' ? '<p class="fine">同じ教材は <a class="inline-link ext" href="' + esc(m.buyUrl) + '" target="_blank" rel="noopener">note</a> でも購入できます（中身は同じです。二重に購入しないようご注意ください）。</p>' : '') +
+        '</form></div></section>';
+    }
     // 無料見本
     if (hasSample) {
       var prev = '';
@@ -293,12 +340,12 @@
     html += '<section class="sec alt"><div class="wrap"><div class="blocks">' + blocks + '</div></div></section>';
 
     // 受け取り方・利用条件・問い合わせ
-    var recv = canBuy(m) ? list(st.receive) : '<p>販売の準備ができしだい、購入先と受け取り方をこのページでご案内します。</p>';
+    var recv = canBuyHp(m) ? list(HP_RECEIVE) : canBuy(m) ? list(st.receive) : '<p>販売の準備ができしだい、購入先と受け取り方をこのページでご案内します。</p>';
     html += '<section class="sec" id="receive"><div class="wrap"><div class="blocks">' +
       '<div class="block"><h2>購入と受け取りの流れ</h2>' + recv + '</div>' +
       '<div class="block"><h2>ご利用について</h2>' + list(m.terms && m.terms.length ? m.terms : TERMS) + '</div>' +
       '<div class="block wide"><h2>お問い合わせ</h2><p>教材の内容や、授業・塾での利用についてのご相談は、公式 LINE（<a class="inline-link" href="https://lin.ee/ZHlrRjh" target="_blank" rel="noopener">友だち追加</a>）またはメール（<a class="inline-link" href="mailto:info@trillion-ai-juku.com">info@trillion-ai-juku.com</a>）へどうぞ。' +
-        (canBuy(m) && m.store === 'note' ? '決済やダウンロードの不具合は、<a class="inline-link" href="https://www.help-note.com/hc/ja" target="_blank" rel="noopener">noteのヘルプセンター</a>もご確認ください。' : '') + '</p></div>' +
+        (!canBuyHp(m) && canBuy(m) && m.store === 'note' ? '決済やダウンロードの不具合は、<a class="inline-link" href="https://www.help-note.com/hc/ja" target="_blank" rel="noopener">noteのヘルプセンター</a>もご確認ください。' : '') + '</p></div>' +
     '</div></div></section>';
 
     // 同じ教科のほかの教材
@@ -343,8 +390,37 @@
   /* ---------- 起動 ---------- */
   var listRoot = document.getElementById('materialsList');
   var detailRoot = document.getElementById('materialDetail');
-  if (listRoot) initList(listRoot);
-  if (detailRoot) initDetail(detailRoot);
+  var started = false;
+  function start() {
+    if (started) return;
+    started = true;
+    if (HP.on_sale) hpTexts();
+    if (listRoot) initList(listRoot);
+    if (detailRoot) {
+      initDetail(detailRoot);
+      if (location.hash === '#buy') { var b = document.getElementById('buy'); if (b) b.scrollIntoView(); }
+    }
+  }
+  // 直販の受付中は、一覧ページの「note で」の説明を塾HPでの購入に合わせる (受付前・API が落ちているときは note の文のまま)
+  function hpTexts() {
+    function set(id, html) { var el = document.getElementById(id); if (el) el.innerHTML = html; }
+    set('payNote', 'このページでカード決済（note でも購入できます）');
+    set('flowLead', '各教材のページで、このページのカード決済（Stripe）か、販売サイト（note）のどちらかで購入できます。当サイトでカード情報をお預かりすることはありません。');
+    set('flowBuy', '<h3>購入する</h3><p>教材のページで受け取り用のメールアドレスを入れて「カードで購入する」を押し、決済画面でお支払いを行います。</p>');
+    set('flowGet', '<h3>ファイルを保存</h3><p>届いたメールのリンクから受け取りのページを開き、「📄 教材（PDF）」から保存します。くわしい受け取り方は各教材のページに記載しています。</p>');
+  }
+  // 直販の受付状況を聞いてから描く (2.5 秒で返らなければ note のボタンで描く)
+  setTimeout(start, 2500);
+  try {
+    fetch('/api/nm/status', { credentials: 'omit' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (d && !started) {
+        HP.on_sale = d.on_sale === true;
+        (d.ready || []).forEach(function (id) { HP.ready[id] = 1; });
+        HP.prices = d.prices || {};
+      }
+      start();
+    }).catch(start);
+  } catch (e) { start(); }
 
   // モバイルメニュー: リンクを押したら閉じる / 外側クリックで閉じる (academy.html と同じ)
   var menu = document.querySelector('.m-menu');

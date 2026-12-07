@@ -5582,6 +5582,10 @@ function chargesToRows(charges) {
   const mathbasic = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-mathbasic'));
   if (mathbasic.length) console.info(`stripe import: 数学の見放題パスの決済 ${mathbasic.length} 件は除外 (月謝ではない)`);
   charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-mathbasic'));
+  // 📚 塾HP の教材の直販 (metadata.system=juku-payment-material) も月謝ではない (2026-12-07)
+  const material = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-material'));
+  if (material.length) console.info(`stripe import: 教材の直販の決済 ${material.length} 件は除外 (月謝ではない)`);
+  charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-material'));
   return charges.map(c => {
     const d = new Date((c.created || 0) * 1000);
     const yyyy = d.getFullYear();

@@ -70,7 +70,7 @@
     <!-- ログイン -->
     <section id="loginView" class="card" hidden>
       <h2>ログイン</h2>
-      <p class="muted">月額講座（英文解釈／英文法／共通テスト対策）・冬期講習2026・共通テスト過去問の解説動画・国公立大学の過去問の解説動画・高校数学 文系の基礎講座・英検準1級 4か月ステップアップ講座・英検準2級 ステップアップ講座をお申し込みの方専用のページです。</p>
+      <p class="muted">月額講座（英文解釈／英文法／共通テスト対策）・冬期講習2026・共通テスト過去問の解説動画・国公立大学の過去問の解説動画・高校数学 文系の基礎講座・英検準1級 4か月ステップアップ講座・英検準2級 ステップアップ講座をお申し込みの方と、塾HPでPDF教材を購入した方専用のページです。</p>
       <p class="muted" style="margin-top:0.4rem;">お支払い時（決済画面）のメールアドレスを入力してください。ログイン用のリンクをメールでお送りします（パスワードは不要です）。</p>
       <form id="loginForm" style="margin-top:0.9rem;">
         <label for="email">メールアドレス</label>
@@ -101,6 +101,7 @@
         <p class="muted" id="ep2Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="ep1Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="hm1Note" hidden style="margin-top:0.4rem;"></p>
+        <p class="muted" id="nmNote" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" style="margin-top:0.4rem;">このページはブックマークかホーム画面への追加をおすすめします（同じブラウザなら 30 日間、次回からメールなしで開けます）。</p>
       </div>
       <div id="videoList"></div>
@@ -193,6 +194,8 @@
         (me.ep1 || []).forEach(function (w) { winter[w.key] = w; });
         // 📐 数学の見放題パス (me.hm1): 数学Ⅰ 第01章から順 (古い順) に並べる
         (me.hm1 || []).forEach(function (w) { winter[w.key] = w; });
+        // 📚 教材の直販 (me.nm): PDF は「📄 教材（PDF）」から。登録順 (古い順) に並べる
+        (me.nm || []).forEach(function (w) { winter[w.key] = w; });
         var hasMonthly = (me.courses || []).some(function (c) { return !winter[c.key]; });
         $('portalNote').hidden = !hasMonthly;
         $('monthlyFoot').hidden = !hasMonthly;
@@ -221,6 +224,10 @@
         if ((me.hm1 || []).length) {
           $('hm1Note').textContent = '高校数学 文系の基礎講座の動画は、数学Ⅰ 第01章から順に並びます（数学Ⅰ → 数学A → 数学Ⅱ → 数学B → 数学C）。各動画の「📄 教材（PDF）」から、その回の問題冊子・解答用紙・解答解説・授業ノートを開けます。視聴は ' + fmtDateJpY(me.hm1_view_until) + ' までです。';
         }
+        $('nmNote').hidden = !(me.nm || []).length;
+        if ((me.nm || []).length) {
+          $('nmNote').textContent = 'ご購入の教材は、教材ごとの「📄 教材（PDF）」から開いて保存・印刷できます（動画のある教材は「▶ 再生する」から見られます）。このページは ' + fmtDateJpY(me.nm_view_until) + ' まで開けます。PDF は早めにお手元に保存してください。';
+        }
         var byCourse = {}, kkPending = 0;
         (me.courses || []).forEach(function (c) { byCourse[c.key] = { name: c.name, videos: [] }; });
         (me.videos || []).forEach(function (v) { if (byCourse[v.course_key]) byCourse[v.course_key].videos.push(v); });
@@ -243,6 +250,8 @@
             });
             b.videos.forEach(function (v) { if (!used[v.id]) rows.push(videoHtml(v, k)); });
             html += rows.join('');
+          } else if (!b.videos.length && /^nm-/.test(k)) {   // 📚 教材の直販 (受け取りの用意ができたものだけ売るので、ふつうは出ない)
+            html += '<div class="empty">教材のファイルを準備しています。お手数ですが、公式 LINE またはメールでお問い合わせください。</div>';
           } else if (!b.videos.length && winter[k] && !winter[k].delivery) {   // 📗 英検準2級講座 (配信日なし)
             html += '<div class="empty">動画の準備ができしだい、ここに並びます。お手数ですが、公式 LINE またはメールでお問い合わせください。</div>';
           } else if (!b.videos.length && winter[k]) {
@@ -268,7 +277,8 @@
           // 🏛 国公立 (kk-) は配信日がないので、公開日は出さない (配信日と取られる)
           + '<div class="head"><div class="ttl">' + esc(v.title) + '</div><div class="date">' + (/^kk-/.test(k) ? '' : esc(fmtDateJp(v.publish_date))) + '</div></div>'
           + (v.note ? '<div class="note">' + esc(v.note) + '</div>' : '')
-          + '<div class="play"><button type="button" class="btn play-btn" data-yt="' + (ytOk(v.youtube_id) ? esc(v.youtube_id) : '') + '">▶ 再生する</button>'
+          // 📚 教材の直販の PDF だけの行 (youtube_id が空) は再生ボタンを出さない
+          + '<div class="play">' + (ytOk(v.youtube_id) || !/^nm-/.test(k) ? '<button type="button" class="btn play-btn" data-yt="' + (ytOk(v.youtube_id) ? esc(v.youtube_id) : '') + '">▶ 再生する</button>' : '')
           + (/^https:\/\//.test(v.material_url || '') ? ' <a class="btn btn-pdf" href="' + esc(v.material_url) + '" target="_blank" rel="noopener">📄 教材（PDF）</a>' : '') + '</div>'
           + '<div class="player"></div></div>';
       }

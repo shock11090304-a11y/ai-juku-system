@@ -14789,14 +14789,22 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       list.forEach(function (c) { var o = document.createElement('option'); o.value = c.key; o.textContent = '📗 ' + c.name + '（視聴期間中 ' + c.active_members + ' 名）'; g.appendChild(o); });
       sel.appendChild(g);
     }
+    function addNmOptions(list) {   // 📚 教材の直販 (nm-…)。PDF だけの教材は YouTube の欄を空にして「教材の URL」だけで登録できる
+      var sel = document.getElementById('cvCourse');
+      if (!list.length || sel.querySelector('optgroup[data-nm]')) return;
+      var g = document.createElement('optgroup'); g.label = '教材の直販（塾HP）'; g.setAttribute('data-nm', '1');
+      list.forEach(function (c) { var o = document.createElement('option'); o.value = c.key; o.textContent = '📚 ' + c.name + '（購入者 ' + c.active_members + ' 名）'; g.appendChild(o); });
+      sel.appendChild(g);
+    }
     async function loadVideos() {
       var list = document.getElementById('cvList'); var counts = document.getElementById('cvCounts');
       try {
         var d = await cvJson('/api/admin/course/videos');
-        _memberCounts = {}; (d.courses || []).concat(d.winter_courses || [], d.kt_courses || [], d.ep2_courses || []).forEach(function (c) { _memberCounts[c.key] = c.active_members; COURSE_NAMES[c.key] = c.name; });
+        _memberCounts = {}; (d.courses || []).concat(d.winter_courses || [], d.kt_courses || [], d.ep2_courses || [], d.nm_courses || []).forEach(function (c) { _memberCounts[c.key] = c.active_members; COURSE_NAMES[c.key] = c.name; });
         addWinterOptions(d.winter_courses || []);
         addKtOptions(d.kt_courses || []);
         addEp2Options(d.ep2_courses || []);
+        addNmOptions(d.nm_courses || []);
         counts.innerHTML = (d.courses || []).map(function (c) { return '<span style="padding:0.2rem 0.6rem; border-radius:999px; background:rgba(201,169,97,0.18); border:1px solid rgba(201,169,97,0.4);">' + esc(c.name) + ' <b>' + c.active_members + '</b> 名</span>'; }).join('');
         if (!d.videos || !d.videos.length) { list.innerHTML = '<div>まだ動画はありません。</div>'; return; }
         list.innerHTML = d.videos.map(function (v) {
@@ -14809,7 +14817,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
             + '<span style="font-size:0.76rem;">' + future + '</span>'
             + '<span style="font-size:0.74rem; color:#71717a;">' + esc(notif) + '</span>'
             + '<span style="margin-left:auto; display:flex; gap:0.35rem;">'
-            + '<a href="https://www.youtube.com/watch?v=' + encodeURIComponent(v.youtube_id) + '" target="_blank" rel="noopener" style="' + BTN + ' text-decoration:none;">▶ 確認</a>'
+            + (v.youtube_id ? '<a href="https://www.youtube.com/watch?v=' + encodeURIComponent(v.youtube_id) + '" target="_blank" rel="noopener" style="' + BTN + ' text-decoration:none;">▶ 確認</a>' : '')
             + (/^https:\/\//.test(v.material_url || '') ? '<a href="' + esc(v.material_url) + '" target="_blank" rel="noopener" style="' + BTN + ' text-decoration:none;">📄 PDF</a>' : '')
             + '<button type="button" data-act="pdf" data-id="' + v.id + '" data-url="' + esc(v.material_url || '') + '" style="' + BTN + '">' + (v.material_url ? '📄 PDF変更' : '📄 PDF追加') + '</button>'
             + '<button type="button" data-act="notify" data-id="' + v.id + '" data-title="' + esc(v.title) + '" style="' + BTN + '">📧 通知</button>'
@@ -15004,7 +15012,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       var title = (document.getElementById('cvTitle').value || '').trim();
       var url = (document.getElementById('cvUrl').value || '').trim();
       if (!title) { msg.style.color = '#fca5a5'; msg.textContent = 'タイトルを入れてください'; return; }
-      if (!url) { msg.style.color = '#fca5a5'; msg.textContent = 'YouTube の URL を貼ってください'; return; }
+      if (!url && !(/^nm-/.test(document.getElementById('cvCourse').value) && (document.getElementById('cvPdf').value || '').trim())) { msg.style.color = '#fca5a5'; msg.textContent = 'YouTube の URL を貼ってください（教材の直販の PDF だけの行は、教材の URL を入れれば空でよい）'; return; }
       var notify = document.getElementById('cvNotify').checked;
       var course = document.getElementById('cvCourse').value;
       var dtSel = document.getElementById('cvDate').value || jstToday();

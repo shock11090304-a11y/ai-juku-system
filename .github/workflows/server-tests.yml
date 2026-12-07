@@ -328,6 +328,12 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_hm1_mathbasic_pass.py
+      # 📚 塾HP の PDF 教材の直販 (/api/nm/checkout・nm_purchases・視聴ページで PDF を受け取る・受け取りは2030-03-31まで) (2026-12-07)。Stripe とメールは偽物。
+      - name: 教材の直販 決済と受け取り 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_nm_materials_store.py
 
       # 📺 月額講座「再生リストから取り込む」(2026-10-05)。YouTube (class_recording_assign.http_get) とメールは偽物。
       - name: 月額講座 再生リスト取り込み 回帰テスト

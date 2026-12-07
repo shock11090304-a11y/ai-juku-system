@@ -2340,6 +2340,24 @@ def init_db():
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_hm1_purchases_session ON hm1_purchases(session_id);
     CREATE INDEX IF NOT EXISTS idx_hm1_purchases_email ON hm1_purchases(email);
+    -- 📚 PDF 教材の直販 (塾HP materials.html・/api/nm/checkout・2026-12-07) の購入記録。kt_purchases と同じ形。
+    --   plan = 決済の明細 (nm-<商品 id> の配列)・item_keys = 受け取れる講座キー (3 段階セットはレベル単品のキーも)。student_id 列なし。
+    CREATE TABLE IF NOT EXISTS nm_purchases (
+        id {pk},
+        session_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT DEFAULT '',
+        plan TEXT DEFAULT '[]',
+        item_keys TEXT DEFAULT '[]',
+        amount INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'paid',
+        app_id TEXT DEFAULT '',
+        livemode INTEGER DEFAULT 1,
+        paid_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_nm_purchases_session ON nm_purchases(session_id);
+    CREATE INDEX IF NOT EXISTS idx_nm_purchases_email ON nm_purchases(email);
     -- 📐 先着の席の押さえ: 開いた決済画面 (有効期限 31 分) を、払われるか切れるまで 1 席と数える (同時に開いた人が全員払って定員を超えるのを防ぐ)
     CREATE TABLE IF NOT EXISTS hm1_holds (
         id {pk},
@@ -4183,6 +4201,11 @@ async def _start_background_tasks():
         task = asyncio.create_task(_hm1_notify_scheduler())
         _BACKGROUND_TASKS.append(task)
         log.info("[Startup] Math basic pass notify scheduler launched")
+    # 📚 教材の直販: Stripe の取りこぼしの補い (毎日 JST 8:15)。NM_SYNC_ENABLED=0 で止める
+    if os.getenv("NM_SYNC_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no") and _winter_today() <= NM_VIEW_UNTIL:
+        task = asyncio.create_task(_nm_sync_scheduler())
+        _BACKGROUND_TASKS.append(task)
+        log.info("[Startup] Materials direct-sale sync scheduler launched")
     if CRON_SECRET and CLASS_REC_AUTO_ASSIGN_ENABLED:
         task = asyncio.create_task(_class_rec_auto_assign_scheduler())
         _BACKGROUND_TASKS.append(task)
@@ -34211,7 +34234,7 @@ def stripe_webhook(
         if _meta_system == WINTER_SYSTEM_TAG and session.get("payment_status") in ("paid", "no_payment_required"):
             # ❄️ 冬期講習: students には触れず winter_purchases に記録して視聴ページのログインリンクを送る。
             #   ★記録できなかった (DB 障害・表が無い) ときは processed_events を消して 500 を返し、Stripe に再送させる
-            #     (講習は Stripe のサブスクから取り直せないので、200 で握ると「払ったのに見られない」が誰にも見えない)
+            #     (講習はサブスクから取り直せない。200 で握ると「払ったのに見られない」が見えない)
             if not _winter_webhook_record(session):
                 try:
                     if event_id:
@@ -34225,11 +34248,11 @@ def stripe_webhook(
                     log.error(f"[winter] processed_events cleanup failed: {type(_e).__name__}")
                 raise HTTPException(status_code=500, detail="winter purchase record failed (Stripe will retry)")
         if _meta_system == KT_SYSTEM_TAG and session.get("payment_status") in ("paid", "no_payment_required"):
-            if not _kt_webhook_record(session):   # 📝 共通テスト過去問 (students に触れない)。記録できなければ 500 で再送させる
+            if not _kt_webhook_record(session):   # 📝 共通テスト過去問 (失敗は 500 で再送)
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="kt purchase record failed (Stripe will retry)")
         _ep_rec = {EP2_SYSTEM_TAG: _ep2_webhook_record, EP1_SYSTEM_TAG: _ep1_webhook_record,
-                   HM1_SYSTEM_TAG: _hm1_webhook_record}.get(_meta_system)   # 📐 数学の見放題パスも同じ形
+                   HM1_SYSTEM_TAG: _hm1_webhook_record, NM_SYSTEM_TAG: _nm_webhook_record}.get(_meta_system)   # 📐数学・📚教材
         if _ep_rec and session.get("payment_status") in ("paid", "no_payment_required"):
             if not _ep_rec(session):   # 📗 英検準2級・準1級講座
                 _stripe_event_forget(event_id)
@@ -34950,6 +34973,15 @@ def stripe_webhook(
                 _refund_fail_alert("数学の見放題パス", event_id, charge, _h1_e)
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="hm1 refund handling failed (Stripe will retry)")
+        if ((charge.get("metadata") or {}).get("system") or "").strip() == NM_SYSTEM_TAG:
+            # 📚 教材の直販の返金 → 受け取りを止める (失敗は 500 で再送)
+            try:
+                _nm_on_refund(charge)
+            except Exception as _nm_e:
+                log.error(f"[nm] refund handling failed: {type(_nm_e).__name__}: {str(_nm_e)[:200]}")
+                _refund_fail_alert("教材の直販", event_id, charge, _nm_e)
+                _stripe_event_forget(event_id)
+                raise HTTPException(status_code=500, detail="nm refund handling failed (Stripe will retry)")
         _ch_inv = charge.get("invoice")
         if isinstance(_ch_inv, dict):
             _ch_inv = _ch_inv.get("id")
@@ -58982,8 +59014,9 @@ COURSE_NOTIFY_INLINE_MAX = 15   # これを超える宛先はバックグラウ�
 def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = False) -> list:
     """お知らせの宛先 = その講座の有効受講者。resend_all=False なら、この動画をまだ受け取っていない人だけ。
     ❄️ 冬期講習の講座 (w26-…) は、その講座を買った人 (paid・視聴期間内) が宛先。"""
-    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY):
+    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY) or _nm_is_key(course_key):
         buyers = (_winter_buyers() if _winter_is_video_key(course_key) else _ep2_buyers() if course_key == EP2_COURSE_KEY
+                  else _nm_buyers() if _nm_is_key(course_key)
                   else _ep1_buyers() if course_key == EP1_COURSE_KEY
                   else _hm1_buyers() if course_key == HM1_COURSE_KEY
                   else _kt_buyers())   # 📝 過去問は kt_purchases・📗 英検準2級は ep2_purchases・準1級は ep1_purchases の購入者
@@ -59016,7 +59049,11 @@ def _course_notice_mail(member: dict, course_key: str, videos: list) -> tuple:
     ★1 本のときの文面は 2026-09-16 からの手登録と一字一句同じにする (テスト 4b が件名を固定している)。"""
     course_name = _course_key_name(course_key)
     greeting = f"{member['name']} 様" if member.get("name") else "受講者の皆さま"
-    if len(videos) == 1:
+    if _nm_is_key(course_key):   # 📚 教材の直販: PDF の追加・差し替えのお知らせ
+        subject = f"【{course_name}】教材を追加しました"
+        what = (f"「{course_name}」の受け取りのページに、教材を追加しました。\n\n■ 今回の教材\n"
+                + "".join(f"・{v['title']}\n" for v in videos))
+    elif len(videos) == 1:
         v = videos[0]
         subject = f"【{course_name}】新しい動画: {v['title']}"
         what = (f"「{course_name}」に新しい動画を追加しました。\n\n"
@@ -59289,7 +59326,7 @@ def course_login_request(payload: CourseLoginRequest, request: Request):
             return generic
     member = _course_member_refresh(email)
     if not member and (_winter_keys_for_email(email) or _kt_keys_for_email(email) or _ep2_keys_for_email(email)
-                       or _ep1_keys_for_email(email) or _hm1_keys_for_email(email)):
+                       or _ep1_keys_for_email(email) or _hm1_keys_for_email(email) or _nm_keys_for_email(email)):
         member = _winter_ensure_member(email)   # ❄️📝 講習・過去問の購入はあるのに行が無い (記録の途中で落ちた等) → ここで用意
     member = _course_member_with_access(member)
     if not member:
@@ -59368,7 +59405,10 @@ def course_me(authorization: Optional[str] = Header(None)):
             "ep1_view_until": (member.get("ep1_until") or None) if member.get("ep1") else None,
             # 📐 数学の見放題パス: 視聴期限は全員同じ日付
             "hm1": [{"key": k, "name": _course_key_name(k)} for k in (member.get("hm1") or [])],
-            "hm1_view_until": (member.get("hm1_until") or None) if member.get("hm1") else None}
+            "hm1_view_until": (member.get("hm1_until") or None) if member.get("hm1") else None,
+            # 📚 教材の直販: 買った教材 (PDF だけの行は youtube_id が空)
+            "nm": [{"key": k, "name": _course_key_name(k)} for k in (member.get("nm") or [])],
+            "nm_view_until": NM_VIEW_UNTIL if member.get("nm") else None}
 
 
 @app.post("/api/admin/course/videos")
@@ -59377,16 +59417,19 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     _check_rate_limit_ip(request, bucket="course_admin", limit=60, window=60)
     _verify_admin_required(authorization)
     key = (payload.course_key or "").strip()
-    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY):
+    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY) and not _nm_is_key(key):
         raise HTTPException(status_code=400, detail="講座の指定が不正です")
     title = _sanitize_text(payload.title, 200)
     if not title:
         raise HTTPException(status_code=400, detail="タイトルは必須です")
+    material = _course_material_url(payload.material_url)
     yid = _course_youtube_id(payload.youtube_url)
-    if not yid:
+    # 📚 教材の直販 (nm-…) は PDF だけの行を許す (YouTube の欄を空にして教材の URL を入れる)。youtube_id は空の文字列で保存
+    if not yid and _nm_is_key(key) and material and not (payload.youtube_url or "").strip():
+        yid = ""
+    elif not yid:
         raise HTTPException(status_code=400, detail="YouTube の URL（または 11 文字の動画 ID）を入力してください")
     note = _sanitize_text(payload.note, 1000) or ""
-    material = _course_material_url(payload.material_url)
     pub = (payload.publish_date or "").strip()[:10] or _course_today_jst()
     try:
         datetime.strptime(pub, "%Y-%m-%d")
@@ -59395,9 +59438,12 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     conn = db()
     try:
         c = conn.cursor()
-        c.execute("SELECT id FROM course_videos WHERE course_key = ? AND youtube_id = ?", (key, yid))
+        if yid:
+            c.execute("SELECT id FROM course_videos WHERE course_key = ? AND youtube_id = ?", (key, yid))
+        else:   # 📚 PDF だけの行: 同じ教材 URL の二重登録を止める
+            c.execute("SELECT id FROM course_videos WHERE course_key = ? AND youtube_id = '' AND material_url = ?", (key, material))
         if c.fetchone():
-            raise HTTPException(status_code=409, detail="この動画はすでに同じ講座に登録されています")
+            raise HTTPException(status_code=409, detail="この動画（教材）はすでに同じ講座に登録されています")
         c.execute("INSERT INTO course_videos (course_key, title, youtube_id, note, publish_date, is_published, material_url, created_at) VALUES (?,?,?,?,?,1,?,?) RETURNING id",
                   (key, title, yid, note, pub, material, _utc_naive_iso()))
         row = c.fetchone()
@@ -59406,7 +59452,7 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     finally:
         conn.close()
     result = {"ok": True, "id": vid, "youtube_id": yid, "publish_date": pub, "notified": None}
-    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY)) and payload.notify is False:
+    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, HM1_COURSE_KEY) or _nm_is_key(key)) and payload.notify is False:
         # ❄️📝 「知らせる」を外して登録した講習・過去問の動画は、配信日の朝のまとめでも知らせない (印を台帳に残す)
         try:
             _winter_mark_noticed(_WINTER_NOAUTO, [vid])
@@ -59471,8 +59517,14 @@ def admin_course_video_list(authorization: Optional[str] = Header(None)):
     ep2_courses = [{"key": EP2_COURSE_KEY, "name": EP2_COURSE_NAME, "active_members": len(_eb)},
                    {"key": EP1_COURSE_KEY, "name": EP1_COURSE_NAME, "active_members": len(_e1b)},   # 📗 準1級も同じ欄に
                    {"key": HM1_COURSE_KEY, "name": HM1_COURSE_NAME, "active_members": len(_h1b)}]   # 📐 数学の見放題パスも同じ欄に
+    try:
+        _nmb = _nm_buyers()
+    except Exception:
+        _nmb = {}
+    # 📚 教材の直販 (nm-…)。CEO の講座の選択肢に「教材の直販」として足す (PDF だけの行は YouTube の欄を空にして登録)
+    nm_courses = [{"key": k, "name": v["name"], "active_members": sum(1 for b in _nmb.values() if k in b["keys"])} for k, v in NM_PRODUCTS.items()]
     return {"videos": videos, "courses": [{"key": k, "name": v, "active_members": counts[k]} for k, v in COURSE_KEYS.items()],
-            "winter_courses": winter_courses, "kt_courses": kt_courses, "ep2_courses": ep2_courses}
+            "winter_courses": winter_courses, "kt_courses": kt_courses, "ep2_courses": ep2_courses, "nm_courses": nm_courses}
 
 
 @app.patch("/api/admin/course/videos/{video_id}")
@@ -59839,6 +59891,8 @@ def _course_key_name(key: str) -> str:
         return WINTER_ITEMS[key[len(WINTER_VIDEO_PREFIX):]]["name"]
     if key in KT_COURSES:
         return KT_COURSES[key]["name"]
+    if key in NM_PRODUCTS:
+        return NM_PRODUCTS[key]["name"]
     if key == EP2_COURSE_KEY:
         return EP2_COURSE_NAME
     if key == EP1_COURSE_KEY:
@@ -60045,7 +60099,7 @@ def _winter_part_price(part: str) -> int:
 
 
 def _winter_error_page(message: str, page: str = "winter", status: int = 400, label: str = "", back_url: str = "", next_step: str = "",
-                       same_tab: bool = False):
+                       same_tab: bool = False, back_text: str = "申込ページ"):
     """label / back_url は共通テスト過去問 (kt)・英検準2級 (ep2) が使う。
     kt は 2026-11-20、ep2 は 2026-11-24 から決済を同じ画面で開くので same_tab=True で「ブラウザの戻る」の文。
     冬期講習は 2026-11-20 から決済を同じ画面で開くので「ブラウザの戻る」の文。next_step を渡すとその段落を差し替える。"""
@@ -60061,7 +60115,7 @@ def _winter_error_page(message: str, page: str = "winter", status: int = 400, la
             "<div style=\"max-width:600px;margin:1.5rem auto;padding:1.2rem;background:#fff;border:1px solid #E5E7EB;border-radius:6px;\">"
             "<h1 style=\"font-size:1.1rem;color:#991B1B;\">お支払いの画面へ進めませんでした</h1>"
             f"<p>{_esc(message)}</p>"
-            + (f"<p style=\"margin-top:1rem;\">{_esc(next_step)} <a href=\"{_esc(back)}\">申込ページ</a></p>" if next_step else
+            + (f"<p style=\"margin-top:1rem;\">{_esc(next_step)} <a href=\"{_esc(back)}\">{_esc(back_text)}</a></p>" if next_step else
                f"<p style=\"margin-top:1rem;\">このタブを閉じて、元の画面（お申し込み完了の画面）の「カードでお支払いへ進む」からもう一度お進みください。"
                f"元の画面を閉じてしまった場合は、<a href=\"{_esc(back)}\">申込ページ</a>からもう一度ご入力ください。</p>" if (back_url and not same_tab) else
                "<p style=\"margin-top:1rem;\">ブラウザの「戻る」で元の画面（お申し込み完了の画面）に戻り、「カードでお支払いへ進む」からもう一度お進みください。"
@@ -60071,7 +60125,8 @@ def _winter_error_page(message: str, page: str = "winter", status: int = 400, la
     return HTMLResponse(content=html, status_code=status)
 
 
-def _winter_dup_page(names: list, fields: dict, page: str, label: str = "", back_url: str = ""):
+def _winter_dup_page(names: list, fields: dict, page: str, label: str = "", back_url: str = "", noun: str = "講座",
+                     view: str = "視聴ページ", back_text: str = "申込ページ"):
     """同じ講座をすでに支払い済みのときの確認画面 (このまま進む = 同じ内容を confirm_dup=1 で送り直す)。
     label / back_url は共通テスト過去問 (kt) が使う (冬期講習は既定のまま)。"""
     from fastapi.responses import HTMLResponse
@@ -60081,18 +60136,18 @@ def _winter_dup_page(names: list, fields: dict, page: str, label: str = "", back
     label = label or WINTER_LABEL
     hidden = "".join(f'<input type="hidden" name="{_esc(k)}" value="{_esc(v)}">' for k, v in fields.items())
     html = ("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
-            f"<meta name=\"robots\" content=\"noindex\"><title>お支払い済みの講座があります | {_esc(label)}</title></head>"
+            f"<meta name=\"robots\" content=\"noindex\"><title>お支払い済みの{_esc(noun)}があります | {_esc(label)}</title></head>"
             "<body style=\"font-family:system-ui,sans-serif;background:#F8F9FB;color:#1A1A1A;line-height:1.8;margin:0;\">"
             f"<div style=\"background:#0B2545;color:#fff;text-align:center;padding:1.2rem;\">トリリオン英語塾　{_esc(label)}</div>"
             "<div style=\"max-width:600px;margin:1.5rem auto;padding:1.2rem;background:#fff;border:1px solid #E5E7EB;border-radius:6px;\">"
-            "<h1 style=\"font-size:1.1rem;color:#92400E;\">このメールアドレスで、すでにお支払い済みの講座があります</h1><ul>"
+            f"<h1 style=\"font-size:1.1rem;color:#92400E;\">このメールアドレスで、すでにお支払い済みの{_esc(noun)}があります</h1><ul>"
             + "".join(f"<li>{_esc(n)}</li>" for n in names) +
-            "</ul><p>同じ講座を2回お支払いいただく必要はありません。視聴ページ（ご案内メールのリンク）からご覧ください。"
+            f"</ul><p>同じ{_esc(noun)}を2回お支払いいただく必要はありません。{_esc(view)}（ご案内メールのリンク）からご覧ください。"
             "<b>同じメールアドレスでもう一度お支払いいただいても、見られる内容は変わりません。</b>別のお子さまの分は、別のメールアドレスでお申し込みください。</p>"
-            "<p>まだお支払いが済んでいない講座だけを買う場合は、申込ページに戻り、その講座だけを選び直してください。</p>"
+            f"<p>まだお支払いが済んでいない{_esc(noun)}だけを買う場合は、{_esc(back_text)}に戻り、その{_esc(noun)}だけを選び直してください。</p>"
             f"<form method=\"POST\" action=\"\" style=\"margin-top:1rem;\">{hidden}<input type=\"hidden\" name=\"confirm_dup\" value=\"1\">"
             "<button type=\"submit\" style=\"padding:0.45rem 0.9rem;border:1px solid #9CA3AF;border-radius:4px;background:#fff;color:#4B5563;font:inherit;font-size:0.85rem;cursor:pointer;\">それでも同じ内容で支払いへ進む</button></form>"
-            f"<p style=\"margin-top:1rem;\"><a href=\"{_esc(back)}\">申込ページへ戻る</a></p>"
+            f"<p style=\"margin-top:1rem;\"><a href=\"{_esc(back)}\">{_esc(back_text)}へ戻る</a></p>"
             f"<p style=\"font-size:0.85rem;color:#6B7280;\">ご不明な点は 公式 LINE（{_esc(COURSE_LINE_URL)}）またはメール（{_esc(COURSE_CONTACT_EMAIL)}）までご連絡ください。</p>"
             "</div></body></html>")
     return HTMLResponse(content=html, status_code=200)
@@ -60275,13 +60330,14 @@ def _course_member_with_access(member: Optional[dict]) -> Optional[dict]:
     _h1a = _hm1_access(member["email"])   # 📐 数学の見放題パス (期限は全員同じ日付)
     member["hm1"] = [HM1_COURSE_KEY] if _h1a["until"] else []
     member["hm1_until"] = _h1a["until"]
-    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["hm1"]:
+    member["nm"] = _nm_keys_for_email(member["email"])   # 📚 教材の直販
+    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["hm1"] or member["nm"]:
         return member
     return None
 
 
 def _course_member_all_keys(member: dict) -> list:
-    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("hm1") or [])
+    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("hm1") or []) + list(member.get("nm") or [])
 
 
 def _winter_buyers() -> dict:
@@ -64002,6 +64058,641 @@ def admin_hm1_purchase_status(purchase_id: int, payload: Hm1PurchaseStatusIn, re
     finally:
         conn.close()
     return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+
+
+# ==========================================================================
+# 📚 PDF 教材の直販 (塾HP materials.html・2026-12-07 塾長「note で売っている教材などを全て塾の HP で売って」)
+# ==========================================================================
+#   流れは共通テスト過去問 (kt) と同じ形: 塾HP の教材の詳細 (material.html) のフォーム → POST /api/nm/checkout (ふつうのフォーム送信)
+#   → Stripe Checkout (mode=payment・1 回) → 本体 webhook が nm_purchases に記録して視聴ページのログインリンクを送る
+#   → 視聴ページ (course-videos.html) の「📄 教材（PDF）」から受け取る。
+#   ★塾長の選択 (12-07): 受け取りは視聴ページ・値段は note と同じ・note の販売も続ける。
+#   ★金額の正はここ (NM_PRODUCTS)。塾HP の materials-data.js の price は同じ値 (値を変えるときは両方)。
+#   ★購入者用のファイルの置き場 (Drive のリンク) は公開リポジトリに書かない。CEO の講座の動画の登録 (course_videos.material_url) で入れる。
+#     PDF だけの教材は youtube_id を空にして登録できる (視聴ページは再生ボタンを出さず「📄 教材（PDF）」だけ)。
+#   - 講座のキー (= course_videos.course_key) は "nm-<商品 id>"。商品 id は materials-data.js の id と同じ。
+#   - 受付は NM_SALES_FROM (YYYY-MM-DD・JST) の日から。空なら閉じたまま (決済画面を作らない)。
+#   - 視聴 (受け取り) は NM_VIEW_UNTIL まで。申込の締切は NM_SALES_UNTIL。
+#   - metadata.system = juku-payment-material。月謝アプリの Stripe 取込はこのタグも除外する (payment/app.js)。
+#   - 買った人の course_members 行は、講習と同じく status='canceled'・courses=[] のまま (_winter_ensure_member)。
+NM_SYSTEM_TAG = "juku-payment-material"
+NM_LABEL = "トリリオン英語塾の教材"
+NM_PREFIX = "nm-"
+NM_VIEW_UNTIL = (os.getenv("NM_VIEW_UNTIL") or "").strip() or "2030-03-31"
+NM_SALES_UNTIL = (os.getenv("NM_SALES_UNTIL") or "").strip() or "2030-01-31"
+NM_SALES_FROM = os.getenv("NM_SALES_FROM", "").strip()   # 例 "2026-12-08"。空 = 販売前 (決済画面を作らない)
+NM_SITE_URL = os.getenv("NM_SITE_URL", "https://trillion-ai-juku.com").rstrip("/")
+NM_MAX_ITEMS = 10
+# 商品 id → (名前, 値段 円・税込)。並び = 視聴ページ・決済画面の並び (塾HP の教科の順)。名前は短く (決済画面・メール・視聴ページ)
+_NM_PRODUCT_ROWS = [
+    # 英検
+    ("eiken-p1-summary-1", "英検準1級 要約テンプレと使い方", 980),
+    ("eiken-p1-summary-2", "英検準1級 要約テンプレ 第2弾", 980),
+    ("eiken-p1-essay-template", "英検準1級 英作文テンプレと使い方", 980),
+    ("eiken-p1-writing-6sets", "英検準1級 ライティング6セット", 1480),
+    ("eiken-p1-written-mock", "英検準1級 語彙問題 筆記1回分の演習セット", 500),
+    # 英語
+    ("grammar-handbook-14", "英文法 図解ハンドブック14分野", 1980),
+    ("grammar-handbook-bunkei", "イメージで掴む 英語文型・語法ハンドブック", 200),
+    ("grammar-handbook-futeishi", "イメージで掴む 英語不定詞ハンドブック", 200),
+    ("grammar-handbook-kankeishi", "イメージで掴む 英語関係詞ハンドブック", 200),
+    ("waseda-insertion-15", "早稲田 文化構想・文学部 大問Ⅲ 文挿入 本番型15セット", 1250),
+    ("waseda-insertion-2", "早稲田 文化構想・文学部 大問Ⅲ 文挿入 本番型 第2弾 15セット", 1250),
+    ("waseda-bunko-mock-1", "早稲田 文化構想学部 英語 オリジナル模試 第1回", 600),
+    ("waseda-bunko-mock-2", "早稲田 文化構想学部 英語 オリジナル模試 第2回", 600),
+    ("waseda-bunko-mock-3", "早稲田 文化構想学部 英語 オリジナル模試 第3回", 600),
+    ("waseda-bunko-yosou-1-video", "早稲田 文化構想学部・文学部 英語 予想問題 第1回 解説動画", 1980),
+    ("waseda-edu-2026", "早稲田大学 教育学部 2026年 英語 詳解PDF", 750),
+    ("waseda-sho-2026", "早稲田大学 商学部 2026年 英語 詳解PDF", 750),
+    ("waseda-shagaku-2026", "早稲田 社会科学部 2026年度 英語 詳解＋オリジナル問題", 1250),
+    ("waseda-ningen-2026", "早稲田 人間科学部 2026年度 英語 詳解＋オリジナル問題", 1250),
+    ("waseda-sils-2026", "早稲田 国際教養学部 2026年度 英語 詳解＋オリジナル問題", 1480),
+    ("keio-econ-b-3", "慶應 経済 英語 解答用紙B（Ⅳ・Ⅴ）本番型3セット", 1250),
+    ("doshisha-kaiwa-10", "同志社 英語 大問Ⅲ 会話文 本番型10セット", 1250),
+    ("doshisha-kaiwa-print-01", "同志社 英語 大問Ⅲ 会話文 プリント No.01 解答・解説", 300),
+    ("kyodai-eigo-2026", "京都大学 2026年 英語 詳解PDF", 750),
+    ("kyudai-eigo-2026", "九州大学 2026年 英語 詳解PDF", 750),
+    ("kyuteidai-writing-1", "旧帝大5大学型 記述演習 第1段階（採点基準つき）", 850),
+    ("todai-wayaku", "東大英語の和訳 3つの崩れ方（読み物PDF）", 500),
+    ("english-reading-12", "英語長文 日東駒専〜MARCH 12題", 980),
+    ("kyotsu-r-8", "共通テスト英語リーディング オリジナル演習 全8回", 600),
+    ("kyotsu-center-eigo-8yr", "共通テスト・センター試験 英語 8年分 根拠で読む過去問解説", 1500),
+    ("toeic-reading-4", "Reading 4回400問 詳解・語彙・復習セット", 1980),
+    ("yomi-kyotsu-r-80min", "共通テスト英語リーディング「80分の使い方」完全版（読み物PDF）", 300),
+    ("yomi-kyotsu-listening", "共通テスト英語リスニングの聞き取り方（読み物PDF）", 300),
+    ("yomi-shidai-grammar", "私大英語 文法・語法の解き方（読み物PDF）", 300),
+    ("yomi-eiken-p1-writing", "英検準1級「要約」と「意見論述」の書き方（読み物PDF）", 300),
+    ("yomi-eiken-p2-to-2", "英検準2級から2級へ 壁の越え方と勉強の順番（読み物PDF）", 300),
+    ("yomi-juku-cost", "塾代は年間いくらが妥当か（読み物PDF）", 300),
+    # 現代文・古文・漢文
+    ("modern-japanese-3", "共通テスト現代文 オリジナル演習3回", 980),
+    ("modern-japanese-6", "共通テスト現代文 第1〜3問 全6回", 1480),
+    ("kobun-template", "古文の解き方テンプレと使い方", 780),
+    ("kobun-grammar", "古文文法 学習テキスト60ページ＋別冊演習24問", 1480),
+    ("kokan-set3", "共通テストにつながる 古文・漢文 3段階セット", 2980),
+    ("kokan-lv1", "共通テストにつながる 古文・漢文 レベル1 基礎接続", 980),
+    ("kokan-lv2", "共通テストにつながる 古文・漢文 レベル2 標準読解", 1280),
+    ("kokan-lv3", "共通テストにつながる 古文・漢文 レベル3 総合実戦", 1480),
+    # 情報・数学・理科・社会
+    ("joho1-kyotsu-7", "情報Ⅰ 共通テスト形式の演習7回分", 1980),
+    ("math1a-diagnosis", "数学Ⅰ・A 全18単元129問の弱点発見トレーニング", 850),
+    ("math1a-2bc-kyotsu", "共通テスト数学ⅠA・ⅡBC 演習2科セット", 780),
+    ("physics-4", "共通テスト物理 4回分", 980),
+    ("chemistry-4", "共通テスト化学 4回分", 980),
+    ("biology-4", "共通テスト生物 4回分", 980),
+    ("basic-sciences-4", "共通テスト理科基礎 4分野×4回", 1480),
+    ("japanese-history-4", "共通テスト日本史 4回分", 980),
+    ("ethics-4", "共通テスト公共・倫理 4回分", 980),
+    ("politics-economy-4", "共通テスト公共・政治・経済 4回分", 980),
+]
+NM_PRODUCTS = {f"{NM_PREFIX}{_i}": {"name": _n, "price": _p} for _i, _n, _p in _NM_PRODUCT_ROWS}
+# 古文・漢文の 3 段階セット = レベル 1〜3。PDF はレベルのキーにだけ登録する (セットのキーには登録しない)。
+# セットはレベル 1〜3 がそろったら売れる。セットを持っている人がレベル単品を買う / 単品を1つでも持っている人がセットを買うときは、確認画面を出す
+NM_BUNDLES = {"nm-kokan-set3": ("nm-kokan-lv1", "nm-kokan-lv2", "nm-kokan-lv3")}
+for _d in (NM_SALES_FROM, NM_VIEW_UNTIL, NM_SALES_UNTIL):
+    if _d and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", _d):
+        log.error(f"[nm] 日付の形が違います (YYYY-MM-DD): {_d!r}")
+
+
+def _nm_is_key(key: str) -> bool:
+    return isinstance(key, str) and key in NM_PRODUCTS
+
+
+def _nm_on_sale(today: Optional[str] = None) -> bool:
+    """NM_SALES_FROM の日から NM_SALES_UNTIL の日まで開く。空・形が違うときは閉じたまま。"""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", NM_SALES_FROM or ""):
+        return False
+    t = today or _winter_today()
+    return NM_SALES_FROM <= t <= NM_SALES_UNTIL
+
+
+def _nm_fmt_until() -> str:
+    return f"{NM_VIEW_UNTIL[:4]}年{_winter_fmt_date(NM_VIEW_UNTIL)}"
+
+
+def _nm_back_url(item: str = "") -> str:
+    pid = item[len(NM_PREFIX):] if item.startswith(NM_PREFIX) else ""
+    return f"{NM_SITE_URL}/material.html?id={urllib.parse.quote(pid)}" if pid else f"{NM_SITE_URL}/materials.html"
+
+
+def _nm_error_page(message: str, status: int = 400, next_step: str = "", item: str = ""):
+    next_step = next_step or ("ブラウザの「戻る」で教材のページに戻り、メールアドレスを確かめて「カードで購入する」からもう一度お進みください。"
+                              "戻れない場合は、次のリンクから開き直してください。")
+    return _winter_error_page(message, status=status, label=NM_LABEL, back_url=_nm_back_url(item), next_step=next_step, same_tab=True,
+                              back_text="教材のページ")
+
+
+def _nm_plan(items: list) -> dict:
+    """選んだ商品 → {parts (決済の明細・並びは NM_PRODUCTS の順), total, unknown}。同じ商品は 1 つにまとめる。
+    3 段階セットとそのレベル単品を一緒に選んだら、単品は外す (セットに含まれる)。"""
+    seen, picked, unknown = set(), [], []
+    for k in items or []:
+        k = (k or "").strip()
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        (picked if k in NM_PRODUCTS else unknown).append(k)
+    inside = {x for b, parts in NM_BUNDLES.items() if b in picked for x in parts}
+    parts = [k for k in picked if k not in inside]
+    order = list(NM_PRODUCTS)
+    parts.sort(key=order.index)
+    return {"parts": parts, "total": sum(NM_PRODUCTS[p]["price"] for p in parts), "unknown": unknown}
+
+
+def _nm_owned_covers(item: str, owned) -> bool:
+    """item の中身をすでに (一部でも) 持っているか (セットの中身を1つでも持っている・セットを持っていてレベル単品を買う)。"""
+    owned = set(owned or ())
+    if item in owned:
+        return True
+    if item in NM_BUNDLES and set(NM_BUNDLES[item]) & owned:
+        return True
+    return any(item in parts and b in owned for b, parts in NM_BUNDLES.items())
+
+
+def _nm_keys_for_email(email: str, today: Optional[str] = None) -> list:
+    """そのメールが受け取れる教材の講座キー (nm-…)。セットを買った人はレベル単品のキーも付く。期限を過ぎたら []。"""
+    email = _course_norm_email(email)
+    if not email or (today or _winter_today()) > NM_VIEW_UNTIL:
+        return []
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT item_keys FROM nm_purchases WHERE email = ? AND status = 'paid'", (email,))
+        rows = c.fetchall()
+    except Exception as e:
+        log.warning(f"[nm] keys lookup failed: {type(e).__name__}")
+        return []
+    finally:
+        conn.close()
+    keys = set()
+    for r in rows:
+        try:
+            keys.update(k for k in json.loads(r["item_keys"] or "[]") if k in NM_PRODUCTS)
+        except Exception:
+            pass
+    # セットのキーは枠にしない (中身はレベル単品のキーで見せる。記録の時点で _nm_expand がレベルのキーも足してある。
+    # 管理 API でレベルを外したときに戻さないよう、ここでは足さない)
+    for b in NM_BUNDLES:
+        keys.discard(b)
+    order = list(NM_PRODUCTS)
+    return sorted(keys, key=order.index)
+
+
+def _nm_expand(parts: list) -> list:
+    """記録する講座キー: セットはレベル単品のキーも足す (動画・PDF の登録はレベルごとでも、セットの講座にまとめてもよい)。"""
+    keys = set()
+    for p in parts:
+        keys.add(p)
+        keys.update(NM_BUNDLES.get(p, ()))
+    order = list(NM_PRODUCTS)
+    return sorted((k for k in keys if k in NM_PRODUCTS), key=order.index)
+
+
+def _nm_buyers() -> dict:
+    """{email: {name, keys:set}} — 期間中の paid の購入者 (教材を足したときのお知らせの宛先)。"""
+    if _winter_today() > NM_VIEW_UNTIL:
+        return {}
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT email, name, item_keys FROM nm_purchases WHERE status = 'paid' ORDER BY id")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    out = {}
+    for r in rows:
+        ent = out.setdefault(r["email"], {"name": "", "keys": set()})
+        ent["name"] = ent["name"] or (r["name"] or "")
+        try:
+            ent["keys"].update(k for k in json.loads(r["item_keys"] or "[]") if k in NM_PRODUCTS)
+        except Exception:
+            pass
+    return out
+
+
+def _nm_published_items(keys, today: Optional[str] = None) -> list:
+    """keys の教材で、今日までに公開された行 (course_videos の行 dict・公開日→登録順)。"""
+    keys = set(keys or [])
+    if not keys:
+        return []
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM course_videos WHERE is_published = 1 AND course_key LIKE ? ORDER BY publish_date, id", (NM_PREFIX + "%",))
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    return [_course_video_row(r) for r in rows
+            if r["course_key"] in keys and not (r["publish_date"] and str(r["publish_date"])[:10] > today)]
+
+
+def _nm_ready_keys(today: Optional[str] = None) -> set:
+    """受け取りのファイル (または動画) が 1 つ以上登録してある教材。登録の無い教材は売らない (払ったのに何も無い、を防ぐ)。
+    PDF も動画も空の行は数えない。セットは中身のレベルがすべてそろったときだけ。"""
+    ready = {r["course_key"] for r in _nm_published_items(set(NM_PRODUCTS), today)
+             if (r.get("youtube_id") or "").strip() or (r.get("material_url") or "").strip()}
+    for b, parts in NM_BUNDLES.items():
+        ready.discard(b)
+        if all(x in ready for x in parts):
+            ready.add(b)
+    return ready
+
+
+@app.get("/api/nm/status")
+def nm_status():
+    """塾HP の教材ページが「購入する」を出してよいか (個人情報なし)。on_sale = 受付中・ready = 受け取りの用意ができた商品 id。"""
+    try:
+        ready = sorted(k[len(NM_PREFIX):] for k in _nm_ready_keys())
+    except Exception as e:
+        log.warning(f"[nm] status lookup failed: {type(e).__name__}")
+        ready = []
+    enabled = os.getenv("NM_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+    return {"on_sale": bool(_nm_on_sale() and enabled and STRIPE_SECRET_KEY), "ready": ready,
+            "prices": {k[len(NM_PREFIX):]: v["price"] for k, v in NM_PRODUCTS.items()}}
+
+
+@app.get("/api/nm/checkout")
+def nm_checkout_get():
+    return _nm_error_page("お支払いの画面を開けませんでした（お手続きの内容が届きませんでした）。", 400,
+                          next_step="お手数ですが、教材のページでもう一度メールアドレスを入力してお進みください（同じ内容の申し込みが2回届いても問題ありません）。"
+                                    "アプリの中のブラウザ（Threads・Instagram など）でうまくいかない場合は、右上のメニューの「ブラウザで開く」か、Safari / Chrome でお試しください。")
+
+
+@app.post("/api/nm/checkout")
+def nm_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
+    """📚 塾HP の教材の「カードで購入する」(フォーム送信) → Stripe Checkout へ 303。だめなときは日本語の HTML。"""
+    try:
+        form = urllib.parse.parse_qs((body or b"")[:8192].decode("utf-8", "replace"), keep_blank_values=True)
+    except Exception:
+        form = {}
+
+    def _f(name):
+        v = form.get(name) or [""]
+        return (v[0] or "").strip()
+    raw_items = []
+    for v in form.get("items") or []:
+        raw_items.extend((v or "").split(","))
+    first = next((x.strip() for x in raw_items if x.strip() in NM_PRODUCTS), "")
+
+    def _err(message, status=400, next_step=""):
+        return _nm_error_page(message, status, next_step=next_step, item=first)
+    try:
+        _check_rate_limit_ip(request, bucket="nm_checkout", limit=60, window=60)
+    except HTTPException:
+        return _err("混み合っています。1 分ほど待ってから、もう一度お試しください。", 429)
+    if os.getenv("NM_CHECKOUT_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return _err("ただいまお支払いの受付を止めています。公式 LINE またはメールでお問い合わせください。", 503)
+    if not _nm_on_sale():
+        return _err("塾のホームページでの教材の販売は、まだ始まっていません（または受付を終了しました）。", 503)
+    if not STRIPE_SECRET_KEY:
+        return _err("お支払いの準備ができていません（設定の不足）。お手数ですが公式 LINE またはメールでご連絡ください。", 503)
+    email = _course_norm_email(_f("email"))
+    if not email or not _WINTER_EMAIL_RE.match(email):
+        return _err("メールアドレスの形が正しくありません。教材のページに戻って入力し直してください。")
+    try:
+        _check_rate_limit_value(email, bucket="nm_checkout", limit=10, window=600)
+    except HTTPException:
+        return _err("短い時間に何度もお手続きがありました。10 分ほど待ってからもう一度お試しください。", 429)
+    plan = _nm_plan(raw_items[:NM_MAX_ITEMS * 2])
+    if plan["unknown"]:
+        return _err("教材の指定が正しくありません。教材のページを開き直して、もう一度お進みください。")
+    if not plan["parts"]:
+        return _err("教材が選ばれていません。教材のページに戻ってお選びください。")
+    if len(plan["parts"]) > NM_MAX_ITEMS:
+        return _err(f"一度に購入できるのは {NM_MAX_ITEMS} 点までです。分けてお手続きください。")
+    try:
+        ready = _nm_ready_keys()
+    except Exception:
+        return _err("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
+    not_ready = [p for p in plan["parts"] if p not in ready]
+    if not_ready:
+        return _err("この教材は、いま受け取りの準備中のため購入できません（" + "・".join(NM_PRODUCTS[p]["name"] for p in not_ready)[:200]
+                    + "）。準備ができしだい、教材のページで購入できるようになります。", 503)
+    app_id = _f("app_id")
+    if not _WINTER_APP_ID_RE.match(app_id):
+        app_id = ""
+    owned = set(_nm_keys_for_email(email))
+    # 二重払いの歯止め: もう持っている教材が含まれていたら、一度確かめてもらう (「このまま進む」で confirm_dup=1)
+    if _f("confirm_dup") != "1":
+        dup = [p for p in plan["parts"] if _nm_owned_covers(p, owned)]
+        if dup:
+            return _winter_dup_page([NM_PRODUCTS[p]["name"] for p in dup],
+                                    {"items": ",".join(plan["parts"]), "email": email, "app_id": app_id},
+                                    "materials", label=NM_LABEL, back_url=_nm_back_url(first),
+                                    noun="教材", view="受け取りのページ", back_text="教材のページ")
+    total = plan["total"]
+    meta = {"system": NM_SYSTEM_TAG, "items": ",".join(plan["parts"]), "total": str(total), "app_id": app_id, "page": "materials"}
+    line_items = [{"price_data": {"currency": "jpy", "unit_amount": int(NM_PRODUCTS[p]["price"]),
+                                  "product_data": {"name": NM_PRODUCTS[p]["name"][:250]}},
+                   "quantity": 1} for p in plan["parts"]]
+    import time as _t
+    params = {
+        "mode": "payment",
+        "line_items": line_items,
+        "customer_email": email,
+        "locale": "ja",
+        "payment_method_types": ["card"],
+        "success_url": f"{NM_SITE_URL}/materials-thanks.html?session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": _nm_back_url(first) + ("&" if "?" in _nm_back_url(first) else "?") + "canceled=1",
+        "expires_at": int(_t.time()) + 23 * 3600,
+        "metadata": meta,
+        "payment_intent_data": {"metadata": meta, "description": NM_LABEL},
+    }
+    if app_id:
+        params["client_reference_id"] = f"nm-{app_id}"
+    try:
+        sess = get_stripe().checkout.Session.create(**params)
+        url = sess.get("url") if isinstance(sess, dict) else getattr(sess, "url", None)
+    except Exception as e:
+        log.error(f"[nm] checkout create failed: {type(e).__name__}: {str(e)[:200]}")
+        return _err("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    if not url:
+        return _err("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    log.info(f"[nm] checkout created parts={plan['parts']} total={total}")
+    return RedirectResponse(url=url, status_code=303)
+
+
+def _nm_owner_mail(subject: str, body: str, event: str = "", info: Optional[dict] = None):
+    if event:
+        try:
+            _record_ai_critical_event(event, info or {})
+        except Exception:
+            pass
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, f"[教材の直販] {subject}", body)
+    except Exception as e:
+        log.warning(f"[nm] owner mail failed: {type(e).__name__}")
+
+
+def _nm_webhook_record(session: dict) -> bool:
+    """本体 webhook から呼ぶ: 教材の決済完了を nm_purchases に記録し、視聴ページのログインリンクを送る。
+    同じ Checkout が 2 回届いても session_id の一意制約で 1 行・1 通。False = 記録そのものに失敗 → 呼び出し側が Stripe に再送させる。"""
+    try:
+        meta = session.get("metadata") or {}
+        sid = (session.get("id") or "").strip()
+        cd = session.get("customer_details") or {}
+        email = _course_norm_email(cd.get("email") or session.get("customer_email") or "")
+        raw_parts = [p for p in (meta.get("items") or "").split(",") if p]
+        parts = [p for p in raw_parts if p in NM_PRODUCTS]
+        keys = _nm_expand(parts)
+        if session.get("livemode") is False and os.getenv("NM_RECORD_TEST", "0").strip().lower() not in ("1", "true", "on", "yes"):
+            log.info("[nm] test-mode checkout ignored (NM_RECORD_TEST が無い)")
+            return True
+        if sid and email and len(parts) != len(raw_parts):
+            _nm_owner_mail("★受け取りを付けられない教材の支払いがありました",
+                           f"教材の決済に、いまのサーバの商品表 (NM_PRODUCTS) に無い商品が含まれていました: {', '.join(p for p in raw_parts if p not in NM_PRODUCTS)[:200]}\n"
+                           f"その分の受け取りは付いていません。付けるか返金するかを決めてください（Claude に頼めます）。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                           "nm_unknown_items", {"session_id": sid})
+        if not sid or not email or not keys:
+            log.warning(f"[nm] webhook missing fields (sid={bool(sid)} email={bool(email)} keys={len(keys)})")
+            return True
+        status = "refunded" if _winter_session_fully_refunded(session) else "paid"
+        name = (cd.get("name") or "").strip()[:100]
+        try:
+            amount = int(session.get("amount_total") or 0)
+        except Exception:
+            amount = 0
+        app_id = (meta.get("app_id") or "")[:40]
+        try:
+            conn = db()
+            try:
+                c = conn.cursor()
+                c.execute("INSERT INTO nm_purchases (session_id, email, name, plan, item_keys, amount, status, app_id, livemode, paid_at, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (session_id) DO NOTHING RETURNING id",
+                          (sid, email, name, json.dumps(parts), json.dumps(keys), amount, status, app_id,
+                           0 if session.get("livemode") is False else 1, _utc_naive_iso(), _utc_naive_iso()))
+                row = c.fetchone()
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            log.error(f"[nm] purchase record FAILED: {type(e).__name__}: {str(e)[:200]}")
+            try:
+                _record_ai_critical_event("nm_purchase_record_failed", {"session_id": sid, "error": f"{type(e).__name__}"[:100]})
+            except Exception:
+                pass
+            return False
+        if not row:
+            log.info("[nm] purchase already recorded (duplicate webhook)")
+            return True
+        log.info(f"[nm] purchase recorded id={row['id']} parts={parts} amount={amount} status={status}")
+        if status != "paid":
+            return True
+        try:
+            member = _winter_ensure_member(email, name)
+        except Exception as e:
+            log.warning(f"[nm] ensure member failed: {type(e).__name__}")
+            member = None
+        names = "".join(f"・{NM_PRODUCTS[p]['name']}\n" for p in parts)
+        if os.getenv("NM_WELCOME_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+            return True
+        if not member:
+            _nm_owner_mail("★受け取りの案内メールが送れませんでした",
+                           f"教材の支払いは記録しましたが、購入者の行を作れず、案内メールを送れませんでした。\n\n購入者のメール: {email}\n教材:\n{names}Stripe の決済: {sid}\n\n"
+                           f"購入者に {_course_portal_url()} を開いて、お支払いに使ったメールアドレスでログインリンクを取り直すよう伝えてください。",
+                           "nm_welcome_mail_failed", {"session_id": sid})
+            return True
+        ready = _nm_published_items(keys)
+        lines = [f"教材のご購入とお支払い（合計 {amount:,}円・税込）を確認しました。ありがとうございます。", "",
+                 "■ ご購入の教材", names.rstrip("\n"), "",
+                 "下のリンクから受け取りのページ（視聴ページ）を開くと、教材ごとの「📄 教材（PDF）」から PDF を開いて保存・印刷できます。"
+                 "動画のある教材は「▶ 再生する」から見られます。",
+                 f"受け取りのページは {_nm_fmt_until()} まで開けます。PDF は早めにお手元に保存してください。"]
+        res = _course_send_login_link(member, intro="\n".join(lines),
+                                      subject="【トリリオン英語塾】教材のお支払いの確認と受け取りのご案内")
+        if res.get("sent") and ready:
+            _winter_mark_noticed(email, [v["id"] for v in ready])
+        log.info(f"[nm] welcome mail sent={res.get('sent')}")
+        if not res.get("sent"):
+            _nm_owner_mail("★受け取りの案内メールが送れませんでした",
+                           f"教材の支払いは記録しましたが、案内メールが送れませんでした（理由: {str(res.get('error') or 'send failed')[:200]}）。\n\n"
+                           f"購入者のメール: {email}\n教材:\n{names}Stripe の決済: {sid}\n\n"
+                           f"購入者に {_course_portal_url()} を開いて、お支払いに使ったメールアドレスでログインリンクを取り直すよう伝えてください。",
+                           "nm_welcome_mail_failed", {"session_id": sid})
+        return True
+    except Exception as e:
+        log.warning(f"[nm] after-record step failed: {type(e).__name__}: {str(e)[:200]}")
+        return True
+
+
+def _nm_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
+    """Stripe の Checkout Session (直近 days 日・支払い済み・metadata.system=juku-payment-material) のうち、
+    nm_purchases に無いものを補って記録する (webhook の取りこぼし対策・毎朝の自動でも走る)。返金・異議申し立てのあるものは記録しない。"""
+    import time as _t
+    if not STRIPE_SECRET_KEY:
+        return {"skipped": "no stripe key"}
+    since = int(_t.time()) - max(1, min(int(days), 60)) * 86400
+    found, missing = 0, []
+    for s_ in get_stripe().checkout.Session.list(created={"gte": since}, limit=100).auto_paging_iter():
+        s_ = s_.to_dict() if hasattr(s_, "to_dict") else dict(s_)
+        if ((s_.get("metadata") or {}).get("system") or "") != NM_SYSTEM_TAG:
+            continue
+        if s_.get("payment_status") not in ("paid", "no_payment_required"):
+            continue
+        found += 1
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id FROM nm_purchases WHERE session_id = ?", (s_.get("id") or "",))
+            exists = c.fetchone() is not None
+        finally:
+            conn.close()
+        if not exists:
+            missing.append(s_)
+    refunded_skip = [s_ for s_ in missing if _winter_session_refunded(s_)]
+    missing = [s_ for s_ in missing if s_ not in refunded_skip]
+    recorded = 0
+    if not dry_run:
+        for s_ in missing:
+            if _nm_webhook_record(s_):
+                recorded += 1
+    if missing:
+        log.warning(f"[nm] stripe sync: {len(missing)} paid checkout(s) were not recorded (dry_run={dry_run})")
+    return {"paid_sessions": found, "missing": len(missing), "recorded": recorded, "skipped_refunded": len(refunded_skip), "dry_run": dry_run}
+
+
+def _nm_on_refund(charge: dict) -> dict:
+    """本体 webhook の charge.refunded から呼ぶ: 全額返金 → その決済の教材をまとめて refunded (受け取りのページから消える)。
+    一部返金 → どの教材を止めるかは決められないので塾長に知らせる。照会の失敗は握りつぶさない (呼び出し側が 500 → 再送)。"""
+    pi = charge.get("payment_intent")
+    if isinstance(pi, dict):
+        pi = pi.get("id")
+    amount = int(charge.get("amount") or 0)
+    refunded_amt = int(charge.get("amount_refunded") or 0)
+    full = bool(charge.get("refunded")) or (amount > 0 and refunded_amt >= amount)
+    if not pi or refunded_amt <= 0:
+        return {"skipped": "no refund"}
+    sid = ""
+    lst = get_stripe().checkout.Session.list(payment_intent=pi, limit=1)
+    data = list(lst.get("data") if hasattr(lst, "get") else lst)
+    if data:
+        d0 = data[0].to_dict() if hasattr(data[0], "to_dict") else dict(data[0])
+        sid = d0.get("id") or ""
+    row = None
+    if sid:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id, email, item_keys, status FROM nm_purchases WHERE session_id = ?", (sid,))
+            row = c.fetchone()
+            if row and full and row["status"] == "paid":
+                c.execute("UPDATE nm_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+                conn.commit()
+        finally:
+            conn.close()
+    try:
+        keys = json.loads(row["item_keys"] or "[]") if row else []
+    except Exception:
+        keys = []
+    names = "・".join(_course_key_name(k) for k in keys) or "（記録が見つかりません）"
+    if full and row:
+        msg = "全額返金を確認したので、この決済の教材の受け取りを止めました（受け取りのページから消えます）。"
+    elif full:
+        msg = "全額返金を確認しましたが、購入の記録が見つからず、受け取りの停止はしていません（記録が無ければ受け取りもできない状態です）。"
+    else:
+        msg = (f"一部返金（{refunded_amt:,}円 / {amount:,}円）を確認しました。どの教材の受け取りを止めるかは自動では決めていません。"
+               f"止める教材があれば、POST /api/admin/nm/purchases/{row['id'] if row else '?'}/status に remove_items（nm-…）で外してください（Claude に頼めます）。")
+    log.info(f"[nm] refund handled: full={full} purchase={row['id'] if row else None}")
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, "[教材の直販] 返金を確認しました",
+                           f"{msg}\n\n購入者のメール: {row['email'] if row else '-'}\n教材: {names}\nStripe の決済: {sid or pi}")
+    except Exception:
+        pass
+    return {"full": full, "purchase_id": row["id"] if row else None, "updated": bool(full and row)}
+
+
+async def _nm_sync_scheduler():
+    """📚 毎日 JST 8:15 に Stripe の取りこぼしを補う (受け取り期間が終わったら止まる)。8 時を過ぎて起動したらすぐ 1 回。"""
+    log.info(f"[nm] stripe sync scheduler started (JST {WINTER_NOTIFY_HOUR_JST}:15 daily until {NM_VIEW_UNTIL})")
+    await asyncio.sleep(360)
+    while True:
+        try:
+            now_jst = datetime.now(JST)
+            if now_jst.strftime("%Y-%m-%d") > NM_VIEW_UNTIL:
+                log.info("[nm] view period ended — scheduler stops")
+                return
+            target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=15, second=0, microsecond=0)
+            if now_jst >= target:
+                # 販売を止めても (NM_SALES_FROM を空に戻しても)、期間中の取りこぼしの補いは続ける
+                if STRIPE_SECRET_KEY:
+                    try:
+                        r = await asyncio.to_thread(_nm_sync_from_stripe, 3, False)
+                        log.info(f"[nm] stripe sync: {r}")
+                    except Exception as e:
+                        log.warning(f"[nm] stripe sync failed: {type(e).__name__}")
+                target = target + timedelta(days=1)
+            await asyncio.sleep(max(60, (target - datetime.now(JST)).total_seconds()))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error(f"[nm] scheduler loop error: {type(e).__name__}")
+            await asyncio.sleep(3600)
+
+
+@app.post("/api/admin/nm/sync")
+def admin_nm_sync(days: int = 3, dry_run: bool = True, authorization: Optional[str] = Header(None)):
+    """塾長: Stripe から教材の支払いの取りこぼしを確かめる (dry_run=false で記録)。"""
+    _verify_admin_required(authorization)
+    return _nm_sync_from_stripe(days, dry_run)
+
+
+@app.get("/api/admin/nm/purchases")
+def admin_nm_purchases(authorization: Optional[str] = Header(None)):
+    """塾長: 教材の購入一覧 (新しい順・最大 500 件)。"""
+    _verify_admin_required(authorization)
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, session_id, email, name, plan, item_keys, amount, status, livemode, paid_at FROM nm_purchases ORDER BY id DESC LIMIT 500")
+        rows = [dict(r) for r in c.fetchall()]
+    finally:
+        conn.close()
+    for r in rows:
+        for k in ("plan", "item_keys"):
+            try:
+                r[k] = json.loads(r[k] or "[]")
+            except Exception:
+                r[k] = []
+    return {"purchases": rows, "on_sale": _nm_on_sale(), "view_until": NM_VIEW_UNTIL}
+
+
+class NmPurchaseStatusRequest(BaseModel):
+    status: Optional[str] = None
+    remove_items: Optional[list] = None
+
+
+@app.post("/api/admin/nm/purchases/{purchase_id}/status")
+def admin_nm_purchase_status(purchase_id: int, payload: NmPurchaseStatusRequest, authorization: Optional[str] = Header(None)):
+    """塾長: 購入の状態 (paid / refunded) を変える・一部の教材の受け取りを外す (一部返金のとき)。"""
+    _verify_admin_required(authorization)
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, status, item_keys FROM nm_purchases WHERE id = ?", (int(purchase_id),))
+        row = c.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="購入が見つかりません")
+        new_st = row["status"]
+        if payload.status is not None:
+            if payload.status not in ("paid", "refunded"):
+                raise HTTPException(status_code=400, detail="status は paid か refunded")
+            new_st = payload.status
+        try:
+            keys = json.loads(row["item_keys"] or "[]")
+        except Exception:
+            keys = []
+        if payload.remove_items:
+            rm = {str(x) for x in payload.remove_items}
+            bad = [x for x in rm if x not in keys]
+            if bad:
+                raise HTTPException(status_code=400, detail="この購入に含まれない教材です: " + ",".join(bad)[:200])
+            keys = [k for k in keys if k not in rm]
+        c.execute("UPDATE nm_purchases SET status = ?, item_keys = ? WHERE id = ?", (new_st, json.dumps(keys), int(purchase_id)))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "id": int(purchase_id), "status": new_st, "item_keys": keys}
 
 
 # ==========================================================================
