@@ -138,7 +138,7 @@ def main():
     # ---- 5. 一覧・編集・再通知・削除・受講者一覧 ----
     lst = client.get("/api/admin/course/videos", headers=ADMIN)
     cnt = {c["key"]: c["active_members"] for c in lst.json()["courses"]} if lst.status_code == 200 else {}
-    check("5a. 一覧 4 本・講座ごとの有効受講者数", lst.status_code == 200 and len(lst.json()["videos"]) == 4 and cnt == {"kaishaku": 1, "bunpo": 1, "kyotsu": 0}, (lst.status_code, cnt))
+    check("5a. 一覧 4 本・講座ごとの有効受講者数", lst.status_code == 200 and len(lst.json()["videos"]) == 4 and {k: v for k, v in cnt.items() if not k.startswith("sp-")} == {"kaishaku": 1, "bunpo": 1, "kyotsu": 0}, (lst.status_code, cnt))
     MAILS.clear()
     rn = client.post(f"/api/admin/course/videos/{v1.json()['id']}/notify", headers=ADMIN)
     check("5b. 通知の押し直しは既に受け取った人には送らない (0 通)", rn.status_code == 200 and rn.json()["notified"]["recipients"] == 0 and len(MAILS) == 0, rn.text)

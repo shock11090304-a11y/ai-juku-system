@@ -123,7 +123,7 @@ def main():
           and client.post("/api/admin/course/playlists", json={"course_key": "kaishaku", "playlist": "PLkaishaku01"}).status_code == 401
           and client.post("/api/admin/course/import", json={}).status_code == 401)
     g0 = client.get("/api/admin/course/playlists", headers=ADMIN).json()
-    check("P1. 最初は 3 講座とも未設定", [p["playlist_id"] for p in g0["playlists"]] == ["", "", ""] and [p["course_key"] for p in g0["playlists"]] == ["kaishaku", "bunpo", "kyotsu"], g0)
+    check("P1. 最初は 3 講座とも未設定 (科目の月額プランの講座も並ぶ)", [p["playlist_id"] for p in g0["playlists"]] == [""] * len(g0["playlists"]) and [p["course_key"] for p in g0["playlists"]][:3] == ["kaishaku", "bunpo", "kyotsu"], g0)
     d0 = imp()
     check("P2. 未設定で ① → 「設定されていません」・何も読まない", d0.status_code == 200 and "設定されていません" in d0.json()["message"] and not FETCHED and d0.json()["planned_total"] == 0, d0.text)
     s1 = client.post("/api/admin/course/playlists", headers=ADMIN, json={"course_key": "kaishaku", "playlist": "https://youtube.com/playlist?list=PLkaishaku01&si=abcDEF"})
@@ -156,7 +156,7 @@ def main():
     check("P6d. グループ付き (システムが登録した授業録画の一覧) の行は曜日+限が無くても断る", og.status_code == 409 and "以前の再生リスト" in og.json().get("detail", ""), og.text)
     client.post("/api/admin/course/playlists", headers=ADMIN, json={"course_key": "kyotsu", "playlist": ""})
     g1 = client.get("/api/admin/course/playlists", headers=ADMIN).json()
-    check("P7. 保存した ID が読める (kyotsu は未設定のまま)", {p["course_key"]: p["playlist_id"] for p in g1["playlists"]} == {"kaishaku": "PLkaishaku01", "bunpo": "PLbunpo0002", "kyotsu": ""}, g1)
+    check("P7. 保存した ID が読める (kyotsu は未設定のまま)", {p["course_key"]: p["playlist_id"] for p in g1["playlists"] if p["course_key"] in ("kaishaku", "bunpo", "kyotsu")} == {"kaishaku": "PLkaishaku01", "bunpo": "PLbunpo0002", "kyotsu": ""}, g1)
     YT["PLclassTue2"] = yt_page([])
     check("P8. 授業録画の再生リスト画面の保存も同じ抜き出し (URL を貼れる)",
           client.post("/api/admin/youtube-playlists", headers=ADMIN, json={"id": "https://www.youtube.com/playlist?list=PLclassTue2&si=x", "name": "火曜2限"}).json().get("playlist_id") == "PLclassTue2"
@@ -361,7 +361,7 @@ def main():
     check("B3. 送信は 1 本のスレッドで講座順 (講座ごとに並行して送らない)",
           len({m["thread"] for m in MAILS}) == 1 and [m["subject"].split("】")[0] for m in MAILS] == ["【英文解釈講座"] * 12 + ["【英文法講座"] * 8, [(m["thread"], m["subject"][:8]) for m in MAILS][:3])
     check("B4. 受講者 0 名の講座は「送信中」にしない (recipients 0)", n13.get("kyotsu") == {"sent": 0, "failed": 0, "recipients": 0}, n13.get("kyotsu"))
-    check("B5. ② の画面用に講座ごとの実際の登録数 (registered)", {r["course_key"]: r.get("registered") for r in a13["courses"]} == {"kaishaku": 1, "bunpo": 1, "kyotsu": 1}, a13["courses"])
+    check("B5. ② の画面用に講座ごとの実際の登録数 (registered)", {r["course_key"]: r.get("registered") for r in a13["courses"] if r["course_key"] in ("kaishaku", "bunpo", "kyotsu")} == {"kaishaku": 1, "bunpo": 1, "kyotsu": 1}, a13["courses"])
 
     # ---- C. 授業録画の再生リストに入っている動画 ----
     YT["PLkaishaku01"] = yt_page([("KAI00000001", "手で登録した回"), ("CLS00000002", "10/5"), ("KAI00000009", "第8回 強調構文")])

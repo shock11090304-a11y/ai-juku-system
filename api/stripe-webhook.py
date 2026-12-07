@@ -306,6 +306,11 @@ def _handle_course_checkout(obj):
     if obj.get("livemode") is False:
         _log(f"webhook course: test-mode session {session_id} — no mail")
         return
+    if ((obj.get("metadata") or {}).get("sp_plan") or "").strip():
+        # 🧮 科目の月額プラン (数学・国語・理科・社会・2026-12-08): 案内メールと塾長への知らせは本体 (server/main.py の
+        #   _course_webhook_touch) が送る。この関数の文面は英語の月額講座 (毎週月曜に配信) 向けなので送らない
+        _log(f"webhook course: subject plan session {session_id} — welcome mail is sent by the main server")
+        return
     details = obj.get("customer_details") or {}
     email = (obj.get("customer_email") or details.get("email") or "").strip()
     purchaser_name = (details.get("name") or "").strip()

@@ -2367,6 +2367,17 @@ def init_db():
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_hm1_holds_exp ON hm1_holds(expires_at);
+    -- 🧮 科目の月額プラン (2026-12-08): 通塾生のオプション「数学・理科・社会の動画 (月3,000円)」の人に、塾長が CEO から
+    --   全科目パスを付ける記録。月謝は月謝アプリ側で受け取るので、ここは視聴の権利だけ (active=0 で外す)。student_id 列なし。
+    CREATE TABLE IF NOT EXISTS sp_grants (
+        id {pk},
+        email TEXT NOT NULL,
+        note TEXT DEFAULT '',
+        active INTEGER DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sp_grants_email ON sp_grants(email);
     -- ❄️ 冬期講習の申込ページの閲覧数 (2026-11-18)。日付 (JST)・ページ・来た元ごとの件数だけ。IP・端末・個人は残さない。
     CREATE TABLE IF NOT EXISTS winter_pageviews (
         day TEXT NOT NULL,
@@ -58691,6 +58702,9 @@ def _course_keys_from_subscription(sub) -> list:
             k = lk[len("course_"):-len("_monthly")]
             if k in COURSE_KEYS:
                 keys.add(k)
+        elif lk.startswith(SP_LOOKUP_PREFIX) and lk.endswith("_monthly"):
+            # 🧮 科目の月額プラン: 1 つの値段 (プラン) で複数の科目が見られる (全科目＋英語は英語の 3 講座も)
+            keys.update(k for k in SP_PLANS.get(lk[len(SP_LOOKUP_PREFIX):-len("_monthly")], {}).get("keys", []) if k in COURSE_KEYS)
     if not keys and (meta.get("system") or "") == COURSE_SYSTEM_TAG:
         for k in (meta.get("combo") or "").replace(" ", "+").split("+"):
             if k in COURSE_KEYS:
@@ -59408,7 +59422,10 @@ def course_me(authorization: Optional[str] = Header(None)):
             "hm1_view_until": (member.get("hm1_until") or None) if member.get("hm1") else None,
             # 📚 教材の直販: 買った教材 (PDF だけの行は youtube_id が空)
             "nm": [{"key": k, "name": _course_key_name(k)} for k in (member.get("nm") or [])],
-            "nm_view_until": NM_VIEW_UNTIL if member.get("nm") else None}
+            "nm_view_until": NM_VIEW_UNTIL if member.get("nm") else None,
+            # 🧮 科目の月額プラン (数学・国語・理科・社会): 講座の順 (古い順) に並べ、題の頭の【…】ごとにまとめる
+            "sp": [{"key": k, "name": _course_key_name(k)} for k in _course_member_all_keys(member) if k in SP_SUBJECTS],
+            "sp_grant": bool(member.get("spg"))}
 
 
 @app.post("/api/admin/course/videos")
@@ -59771,6 +59788,11 @@ def _course_webhook_touch(session_or_sub: dict, source: str) -> None:
                 member = _course_upsert_member(email, merged, obj.get("customer") or "", name, ending=ending)
                 # 🎥 決済完了と同時に、視聴ページへ直接入れるログインリンクを送る (受講案内メールは Vercel 側が別に送る)。
                 #   Stripe の再送は processed_events (event.id) で弾かれるので二重送信にならない。
+                _sp_plan = ((obj.get("metadata") or {}).get("sp_plan") or "").strip()
+                if _sp_plan in SP_PLANS:
+                    # 🧮 科目の月額プラン: 英語の月額講座 (毎週月曜に配信) と文面が違うので別の案内を送る (Vercel 側は送らない)
+                    _sp_after_checkout(obj, member, _sp_plan)
+                    return
                 if member and member["status"] == "active" and os.getenv("COURSE_WELCOME_ENABLED", "1").strip().lower() not in ("0", "false", "off"):
                     names = "・".join(COURSE_KEYS[k] for k in member["courses"])
                     first = _course_fmt_date_jp(_course_first_delivery_date())
@@ -60331,13 +60353,16 @@ def _course_member_with_access(member: Optional[dict]) -> Optional[dict]:
     member["hm1"] = [HM1_COURSE_KEY] if _h1a["until"] else []
     member["hm1_until"] = _h1a["until"]
     member["nm"] = _nm_keys_for_email(member["email"])   # 📚 教材の直販
-    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["hm1"] or member["nm"]:
+    # 🧮 科目の月額プラン: 通塾生のオプションの人 (塾長が CEO で付けた) は全科目パスと同じ科目が見られる。
+    #   ★すでに月額で同じ科目を契約していれば、そちらに任せて重ねない (視聴ページに同じ講座が 2 回出ないように)
+    member["spg"] = [k for k in _sp_grant_keys(member["email"]) if k not in (member["courses"] if member["status"] == "active" else [])]
+    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["hm1"] or member["nm"] or member["spg"]:
         return member
     return None
 
 
 def _course_member_all_keys(member: dict) -> list:
-    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("hm1") or []) + list(member.get("nm") or [])
+    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("hm1") or []) + list(member.get("nm") or []) + list(member.get("spg") or [])
 
 
 def _winter_buyers() -> dict:
@@ -64058,6 +64083,353 @@ def admin_hm1_purchase_status(purchase_id: int, payload: Hm1PurchaseStatusIn, re
     finally:
         conn.close()
     return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+
+
+# ==========================================================================
+# 🧮 科目の月額プラン (数学・国語・理科・社会の自作動画・2026-12-08 塾長「それで作成して」)
+# ==========================================================================
+#   塾外の方向けの月額 (いつでも解約可)。英語の月額講座 (course_members・視聴ページ course-videos.html) の仕組みに乗せる:
+#   申込ページ (Netlify の subjects.html・下書きは塾長のデスクトップ「🏫 運営・集客/科目の月額プラン_申込ページ_下書き/」)
+#   → POST /api/sp/checkout (ふつうのフォーム送信) → Stripe Checkout (mode=subscription)
+#   → 本体 webhook の _course_webhook_touch (metadata.system = juku-payment-course・metadata.sp_plan) が course_members を
+#     Stripe と同期して、案内とログインリンクを送る (_sp_after_checkout)。Vercel の英語講座の案内メールは sp_plan があると送らない。
+#   ★プランと値段の正はここ (SP_PLANS)。申込ページ・特商法・products.html・塾HP は同じ値 (値を変えるときは全部)。
+#   ★値段は Stripe の Price (lookup_key = subjpass_<プラン>_monthly) を初回に作って使い回す (_sp_price_id)。
+#     金額を変えたら新しい Price を作って lookup_key を移す (前の契約者は前の金額のまま。変えるなら Stripe で 1 人ずつ)。
+#   ★見られる科目は Price の lookup_key から決める (_course_keys_from_subscription)。Stripe でプランを変えれば次の同期で科目も変わる。
+#   ★動画は course_videos に講座キー sp-math / sp-kokugo / sp-rika / sp-shakai で登録 (CEO の「🎥 月額講座」)。
+#     題の頭に【文系の基礎】のような小見出しを付けると、視聴ページでその見出しごとにまとまる。
+#   ★受付は SP_SALES_FROM (JST の日付) から。空なら閉じたまま。止めるのは SP_CHECKOUT_ENABLED=0。
+#     数学・国語・理科に 1 本も公開済みの動画が無ければ入口を開かない (「すぐ見られる」と書いて売るため)。
+#   - 社会は単独では売らない (日本史が途中で止まっている・塾長「社会は一旦ストップ」)。全科目パスの中で「順次公開」。
+#   - 国公立大学・共通テストの過去問解説は別売りなので、ここには入れない。
+#   - 二重の契約は入口で止める (科目プランを契約中の人・全科目＋英語で英語の月額講座を契約中の人)。プランの変更は LINE かメールで受けて、
+#     塾長が Stripe で次回から切りかえる (日割りなし・英語の月額講座と同じ)。
+#   - 通塾生のオプション「数学・理科・社会の動画 (月3,000円)」の人は、塾長が CEO で sp_grants に入れる (視聴だけ・課金は月謝アプリ)。
+SP_LABEL = "科目の月額プラン"
+SP_PAGE = "subjects"
+SP_SITE_URL = os.getenv("SP_SITE_URL", WINTER_SITE_URL).rstrip("/")
+SP_SALES_FROM = os.getenv("SP_SALES_FROM", "").strip()   # 例 "2026-12-15"。空 = 販売前 (決済画面を作らない)
+SP_LOOKUP_PREFIX = "subjpass_"
+SP_SUBJECTS = {"sp-math": "数学（塾の自作動画）", "sp-kokugo": "国語（塾の自作動画）", "sp-rika": "理科（塾の自作動画）",
+               "sp-shakai": "社会（塾の自作動画・順次公開）"}
+COURSE_KEYS.update(SP_SUBJECTS)   # 英語の月額講座と同じ仕組み (同期・解約・お知らせ・CEO の登録) で扱う
+SP_SUBJ_FORM = {"math": "sp-math", "kokugo": "sp-kokugo", "rika": "sp-rika"}   # 申込ページで選べる科目 (社会は選べない)
+_SP_ENGLISH = ["kaishaku", "bunpo", "kyotsu"]
+SP_PLANS = {
+    "sp1-math": {"name": "1科目パス（数学）", "price": 1500, "keys": ["sp-math"]},
+    "sp1-kokugo": {"name": "1科目パス（国語）", "price": 1500, "keys": ["sp-kokugo"]},
+    "sp1-rika": {"name": "1科目パス（理科）", "price": 1500, "keys": ["sp-rika"]},
+    "sp2-math-kokugo": {"name": "2科目セット（数学・国語）", "price": 2500, "keys": ["sp-math", "sp-kokugo"]},
+    "sp2-math-rika": {"name": "2科目セット（数学・理科）", "price": 2500, "keys": ["sp-math", "sp-rika"]},
+    "sp2-kokugo-rika": {"name": "2科目セット（国語・理科）", "price": 2500, "keys": ["sp-kokugo", "sp-rika"]},
+    "sp3": {"name": "3科目セット（数学・国語・理科）", "price": 3300, "keys": ["sp-math", "sp-kokugo", "sp-rika"]},
+    "spall": {"name": "全科目パス（数学・国語・理科・社会）", "price": 3980, "keys": ["sp-math", "sp-kokugo", "sp-rika", "sp-shakai"]},
+    "spallen": {"name": "全科目＋英語（全科目パス＋英文解釈・英文法・共通テスト対策）", "price": 5980,
+                "keys": ["sp-math", "sp-kokugo", "sp-rika", "sp-shakai"] + _SP_ENGLISH},
+}
+SP_REQUIRED_SUBJECTS = ("sp-math", "sp-kokugo", "sp-rika")   # 入口を開く前に公開済みの動画が要る科目
+_SP_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+if SP_SALES_FROM and not _SP_DATE_RE.match(SP_SALES_FROM):
+    log.error(f"[sp] SP_SALES_FROM の形が違います (YYYY-MM-DD): {SP_SALES_FROM!r} — 販売の入口は閉じたまま")
+_SP_PRICE_CACHE: dict = {}
+_SP_PRICE_LOCK = threading.Lock()
+
+
+def _sp_plan_from_form(kind: str, subjects: list) -> str:
+    """申込ページの「プラン」と「科目」の選択 → SP_PLANS のキー。合わなければ ""。"""
+    kind = (kind or "").strip()
+    picked = sorted({SP_SUBJ_FORM[x] for x in subjects if x in SP_SUBJ_FORM}, key=list(SP_SUBJ_FORM.values()).index)
+    if kind in ("sp3", "spall", "spallen"):
+        return kind
+    if kind == "sp1" and len(picked) == 1:
+        return "sp1-" + picked[0][3:]
+    if kind == "sp2" and len(picked) == 2:
+        return "sp2-" + picked[0][3:] + "-" + picked[1][3:]
+    return ""
+
+
+def _sp_on_sale(today: Optional[str] = None) -> bool:
+    today = today or _winter_today()
+    return bool(SP_SALES_FROM) and bool(_SP_DATE_RE.match(SP_SALES_FROM)) and today >= SP_SALES_FROM
+
+
+def _sp_back_url() -> str:
+    return f"{SP_SITE_URL}/{SP_PAGE}.html"
+
+
+def _sp_error_page(message: str, status: int = 400, next_step: str = ""):
+    return _winter_error_page(message, status=status, label=SP_LABEL, back_url=_sp_back_url(), next_step=next_step, same_tab=True)
+
+
+def _sp_video_counts(today: Optional[str] = None) -> dict:
+    """科目ごとの公開済みの動画の本数 (今日までに公開されたもの)。読めなければ例外。"""
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT course_key, publish_date FROM course_videos WHERE is_published = 1 AND course_key IN (?,?,?,?)",
+                  tuple(SP_SUBJECTS))
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    out = {k: 0 for k in SP_SUBJECTS}
+    for r in rows:
+        if r["publish_date"] and str(r["publish_date"])[:10] > today:
+            continue
+        out[r["course_key"]] = out.get(r["course_key"], 0) + 1
+    return out
+
+
+def _sp_entry_ready(counts: Optional[dict] = None) -> bool:
+    counts = counts if counts is not None else _sp_video_counts()
+    return (_sp_on_sale() and os.getenv("SP_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+            and bool(STRIPE_SECRET_KEY) and all(counts.get(k, 0) > 0 for k in SP_REQUIRED_SUBJECTS))
+
+
+def _sp_price_id(plan: str) -> str:
+    """プランの Stripe Price (月額・JPY)。lookup_key で探し、無い・金額が違うときは作る (lookup_key を移す)。失敗は例外。"""
+    spec = SP_PLANS[plan]
+    lk = f"{SP_LOOKUP_PREFIX}{plan}_monthly"
+    hit = _SP_PRICE_CACHE.get(lk)
+    if hit:
+        return hit
+    with _SP_PRICE_LOCK:
+        if _SP_PRICE_CACHE.get(lk):
+            return _SP_PRICE_CACHE[lk]
+        s = get_stripe()
+        found = s.Price.list(lookup_keys=[lk], active=True, limit=1)
+        data = found.get("data") if isinstance(found, dict) else getattr(found, "data", [])
+        for pr in (data or []):
+            amt = pr.get("unit_amount") if isinstance(pr, dict) else getattr(pr, "unit_amount", None)
+            if int(amt or 0) == int(spec["price"]):
+                pid = pr.get("id") if isinstance(pr, dict) else getattr(pr, "id")
+                _SP_PRICE_CACHE[lk] = pid
+                return pid
+        prod = s.Product.create(name=f"トリリオン英語塾 {spec['name']}"[:250],
+                                metadata={"system": COURSE_SYSTEM_TAG, "sp_plan": plan})
+        prod_id = prod.get("id") if isinstance(prod, dict) else getattr(prod, "id")
+        pr = s.Price.create(product=prod_id, unit_amount=int(spec["price"]), currency="jpy", recurring={"interval": "month"},
+                            lookup_key=lk, transfer_lookup_key=True, nickname=spec["name"][:100],
+                            metadata={"system": COURSE_SYSTEM_TAG, "sp_plan": plan})
+        pid = pr.get("id") if isinstance(pr, dict) else getattr(pr, "id")
+        log.info(f"[sp] Stripe の値段を作りました plan={plan} amount={spec['price']}")
+        _SP_PRICE_CACHE[lk] = pid
+        return pid
+
+
+def _sp_grant_keys(email: str) -> list:
+    """塾長が CEO で付けた通塾生の視聴 (全科目パスと同じ科目)。無ければ []。読めないときも [] (月額の判定は止めない)。"""
+    email = _course_norm_email(email)
+    if not email:
+        return []
+    try:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT active FROM sp_grants WHERE email = ?", (email,))
+            row = c.fetchone()
+        finally:
+            conn.close()
+    except Exception as e:
+        log.warning(f"[sp] grant lookup failed: {type(e).__name__}")
+        return []
+    return list(SP_PLANS["spall"]["keys"]) if (row and int(row["active"] or 0) == 1) else []
+
+
+@app.get("/api/sp/status")
+def sp_status():
+    """🧮 申込ページ (Netlify) が読む: 受付中か・プランと値段・科目ごとの公開済みの本数。個人情報は返さない。"""
+    hdr = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"}
+    try:
+        counts = _sp_video_counts()
+        ready = _sp_entry_ready(counts)
+    except Exception as e:
+        log.warning(f"[sp] status lookup failed: {type(e).__name__}")
+        return JSONResponse({"ok": False}, status_code=503, headers=hdr)
+    return JSONResponse({"ok": True, "on_sale": ready, "counts": {k[3:]: v for k, v in counts.items()},
+                         "plans": [{"id": k, "name": v["name"], "price": v["price"]} for k, v in SP_PLANS.items()]}, headers=hdr)
+
+
+@app.get("/api/sp/checkout")
+def sp_checkout_get():
+    return _sp_error_page("お支払いの画面を開けませんでした（お手続きの内容が届きませんでした）。", 400,
+                          next_step="お手数ですが、申込ページでもう一度ご入力のうえお進みください（同じ内容の申し込みが2回届いても問題ありません）。"
+                                    "アプリの中のブラウザ（Threads・Instagram など）でうまくいかない場合は、右上のメニューの「ブラウザで開く」か、Safari / Chrome でお試しください。")
+
+
+@app.post("/api/sp/checkout")
+def sp_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
+    """🧮 科目の月額プランの申込ページの「カードでお支払いへ進む」(フォーム送信) → Stripe Checkout (月額) へ 303。"""
+    try:
+        form = urllib.parse.parse_qs((body or b"")[:8192].decode("utf-8", "replace"), keep_blank_values=True)
+    except Exception:
+        form = {}
+    def _f(name):
+        v = form.get(name) or [""]
+        return (v[0] or "").strip()
+    try:
+        _check_rate_limit_ip(request, bucket="sp_checkout", limit=60, window=60)
+    except HTTPException:
+        return _sp_error_page("混み合っています。1 分ほど待ってから、申込ページの「カードでお支払いへ進む」をもう一度押してください。", 429)
+    if os.getenv("SP_CHECKOUT_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return _sp_error_page("ただいまお支払いの受付を止めています。公式 LINE またはメールでお問い合わせください。", 503)
+    if not _sp_on_sale():
+        return _sp_error_page("科目の月額プランは、いまお申し込みを受け付けていません。受付の開始は申込ページでお知らせします。", 403)
+    if not STRIPE_SECRET_KEY:
+        return _sp_error_page("お支払いの準備ができていません（設定の不足）。お手数ですが公式 LINE またはメールでご連絡ください。", 503)
+    email = _course_norm_email(_f("email"))
+    if not email or not _WINTER_EMAIL_RE.match(email):
+        return _sp_error_page("メールアドレスの形が正しくありません。申込ページに戻って入力し直してください。")
+    try:
+        _check_rate_limit_value(email, bucket="sp_checkout", limit=10, window=600)
+    except HTTPException:
+        return _sp_error_page("短い時間に何度もお手続きがありました。10 分ほど待ってからもう一度お試しください。", 429)
+    plan = _sp_plan_from_form(_f("plan"), [x.strip() for x in (form.get("subj") or [])])
+    if plan not in SP_PLANS:
+        return _sp_error_page("プランと科目の選び方が読み取れませんでした。1科目パスは1つ、2科目セットは2つの科目を選んでください。")
+    app_id = _f("app_id")
+    if not _WINTER_APP_ID_RE.match(app_id):
+        app_id = ""
+    try:
+        counts = _sp_video_counts()
+        member = _course_member_refresh(email)
+    except Exception:
+        return _sp_error_page("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
+    if not all(counts.get(k, 0) > 0 for k in SP_REQUIRED_SUBJECTS):
+        return _sp_error_page("ただいま講座の準備中のため、お申し込みを受け付けていません。公式 LINE またはメールでお問い合わせください。", 503)
+    have = set(member["courses"]) if (member and member.get("status") == "active") else set()
+    if have & set(SP_SUBJECTS):
+        # 同じメールで 2 つ目のプランを作ると二重に請求される → 変更は塾長が Stripe で (次回から・日割りなし)
+        return _sp_error_page("このメールアドレスで、すでに科目の月額プランをご契約中です。", 409,
+                              next_step="プランや科目の変更は、公式 LINE またはメールでお知らせください。次回のお支払いから切りかえます（日割りはありません）。"
+                                        "視聴ページ https://trillion-ai-juku.com/course-videos.html でお支払いのメールアドレスを入れると、ログイン用のリンクが届きます。"
+                                        "ごきょうだいの分は、別のメールアドレスでお申し込みください。")
+    if plan == "spallen" and have & set(_SP_ENGLISH):
+        return _sp_error_page("このメールアドレスで、英語の月額講座をご契約中です。", 409,
+                              next_step="「全科目＋英語」へのお切りかえは、公式 LINE またはメールでお知らせください。英語の月額講座のお支払いと重ならないように、塾で切りかえます。")
+    spec = SP_PLANS[plan]
+    try:
+        price_id = _sp_price_id(plan)
+    except Exception as e:
+        log.error(f"[sp] price lookup/create failed: {type(e).__name__}: {str(e)[:200]}")
+        return _sp_error_page("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    meta = {"system": COURSE_SYSTEM_TAG, "sp_plan": plan, "combo": "+".join(spec["keys"]), "total": str(spec["price"]),
+            "app_id": app_id, "page": SP_PAGE}
+    params = {
+        "mode": "subscription",
+        "line_items": [{"price": price_id, "quantity": 1}],
+        "customer_email": email,
+        "locale": "ja",
+        "payment_method_types": ["card"],
+        "success_url": f"{SP_SITE_URL}/{SP_PAGE}-thanks.html?session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": f"{SP_SITE_URL}/{SP_PAGE}.html?canceled=1",
+        "metadata": meta,
+        "subscription_data": {"metadata": meta, "description": f"{SP_LABEL} {spec['name']}"[:500]},
+    }
+    if app_id:
+        params["client_reference_id"] = f"sp-{app_id}"
+    try:
+        sess = get_stripe().checkout.Session.create(**params)
+        url = sess.get("url") if isinstance(sess, dict) else getattr(sess, "url", None)
+    except Exception as e:
+        log.error(f"[sp] checkout create failed: {type(e).__name__}: {str(e)[:200]}")
+        return _sp_error_page("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    if not url:
+        return _sp_error_page("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    log.info(f"[sp] checkout created plan={plan}")
+    return RedirectResponse(url=url, status_code=303)
+
+
+SP_WELCOME_INTRO = """「{plan}」のお申し込みとお支払いを確認しました。ありがとうございます。
+
+■ 動画について
+・下のリンクから視聴ページを開くと、{subjects} の動画を今日からすべてご覧いただけます。
+・各動画の「📄 教材（PDF）」から、その回のテキストを開けます（付いている回だけ）。
+・新しい動画は毎月4本以上追加します（科目は月によって変わります）。追加したときは、このアドレスにお知らせメールが届きます。
+・講義の声は AI の合成音声です（内容と板書は講師が作っています）。
+・ご質問は受け付けていません（見られない・PDF が開けないなどの不具合は、公式 LINE かメールでお知らせください）。
+
+■ お支払いについて
+・月額 {price}円（税込）を、毎月今日と同じ日にご登録のカードから自動で決済します（29〜31日にお手続きの場合、その日が無い月は月末日）。
+・領収書は、決済のたびに Stripe から別のメールで届きます。
+・解約やプランの変更は、次回の決済日の前日までに公式 LINE（{line}）かメール（{contact}）でお知らせください。次回分から反映します（日割りの返金はありません）。解約しても、お支払い済みの期間の終わりまではご覧いただけます。"""
+
+
+def _sp_after_checkout(session: dict, member: Optional[dict], plan: str) -> None:
+    """🧮 決済完了: 申込者に案内 (ログインリンクつき)・塾長に知らせる。例外は呼び出し側 (_course_webhook_touch) が握る。"""
+    spec = SP_PLANS[plan]
+    if member and member["status"] == "active" and os.getenv("COURSE_WELCOME_ENABLED", "1").strip().lower() not in ("0", "false", "off"):
+        subj_names = "・".join(SP_SUBJECTS[k].split("（")[0] for k in spec["keys"] if k in SP_SUBJECTS)
+        if any(k in _SP_ENGLISH for k in spec["keys"]):
+            subj_names += "・英語の月額講座（英文解釈・英文法・共通テスト対策。毎週月曜に追加）"
+        intro = SP_WELCOME_INTRO.format(plan=spec["name"], subjects=subj_names, price=f"{spec['price']:,}",
+                                        line=COURSE_LINE_URL, contact=COURSE_CONTACT_EMAIL)
+        res = _course_send_login_link(member, intro=intro, subject=f"【トリリオン英語塾】受講のご案内（{spec['name']}）")
+        log.info(f"[sp] welcome mail sent={res.get('sent')} plan={plan}")
+    try:
+        cd = session.get("customer_details") or {}
+        _course_send_email(COURSE_CONTACT_EMAIL, f"[科目の月額プラン] 新規申込: {spec['name']}",
+                           f"科目の月額プランの決済が完了しました。\n\nプラン: {spec['name']}（月額 {spec['price']:,}円）\n"
+                           f"お名前（決済画面）: {cd.get('name') or ''}\nメール: {cd.get('email') or session.get('customer_email') or ''}\n"
+                           f"申込ID: {(session.get('metadata') or {}).get('app_id') or ''}\nStripe 顧客: {session.get('customer') or ''}\n"
+                           f"Stripe サブスクリプション: {session.get('subscription') or ''}\n")
+    except Exception as e:
+        log.warning(f"[sp] owner mail failed: {type(e).__name__}")
+
+
+class SpGrantIn(BaseModel):
+    email: str
+    note: Optional[str] = ""
+    active: Optional[bool] = True
+
+
+@app.get("/api/admin/sp/grants")
+def admin_sp_grants(authorization: Optional[str] = Header(None)):
+    """塾長: 通塾生に付けた全科目パスの視聴の一覧。"""
+    _verify_admin_required(authorization)
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM sp_grants ORDER BY active DESC, updated_at DESC")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    return {"grants": [{"id": r["id"], "email": r["email"], "note": r["note"] or "", "active": bool(r["active"]),
+                        "updated_at": str(r["updated_at"] or "")} for r in rows],
+            "plans": [{"id": k, "name": v["name"], "price": v["price"]} for k, v in SP_PLANS.items()]}
+
+
+@app.post("/api/admin/sp/grants")
+def admin_sp_grant_set(payload: SpGrantIn, request: Request, authorization: Optional[str] = Header(None)):
+    """塾長: 通塾生 (オプション「数学・理科・社会の動画」) に全科目パスの視聴を付ける・外す。付けたらログインリンクを送る。"""
+    _check_rate_limit_ip(request, bucket="sp_admin", limit=30, window=60)
+    _verify_admin_required(authorization)
+    email = _course_norm_email(payload.email)
+    if not email or not _WINTER_EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="メールアドレスの形が正しくありません")
+    note = _sanitize_text(payload.note or "", 200) or ""
+    active = 1 if payload.active is not False else 0
+    now = _utc_naive_iso()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT active FROM sp_grants WHERE email = ?", (email,))
+        prev = c.fetchone()
+        if prev:
+            c.execute("UPDATE sp_grants SET active = ?, note = ?, updated_at = ? WHERE email = ?", (active, note, now, email))
+        else:
+            c.execute("INSERT INTO sp_grants (email, note, active, created_at, updated_at) VALUES (?,?,?,?,?)", (email, note, active, now, now))
+        conn.commit()
+    finally:
+        conn.close()
+    mailed = None
+    if active and not (prev and int(prev["active"] or 0) == 1):
+        member = _winter_ensure_member(email)
+        if member:
+            mailed = _course_send_login_link(member, intro="塾の授業のオプションで、数学・国語・理科・社会の塾の自作動画を視聴ページでご覧いただけるようにしました。\n"
+                                                           "（スタディサプリの個別カリキュラムは、これまでどおりスタディサプリでご覧ください）").get("sent")
+    return {"ok": True, "email": email, "active": bool(active), "mailed": mailed}
 
 
 # ==========================================================================

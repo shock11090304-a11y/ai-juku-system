@@ -3302,6 +3302,12 @@
           <option value="kaishaku">英文解釈講座</option>
           <option value="bunpo">英文法講座</option>
           <option value="kyotsu">共通テスト対策講座</option>
+          <optgroup label="🧮 科目の月額プラン（題の頭に【文系の基礎】のような小見出しを付けると、視聴ページでその見出しごとにまとまります）">
+            <option value="sp-math">🧮 数学（塾の自作動画）</option>
+            <option value="sp-kokugo">🧮 国語（塾の自作動画）</option>
+            <option value="sp-rika">🧮 理科（塾の自作動画）</option>
+            <option value="sp-shakai">🧮 社会（塾の自作動画・順次公開）</option>
+          </optgroup>
         </select>
         <input id="cvDate" type="date" style="padding:0.55rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff;">
         <input id="cvTitle" type="text" placeholder="タイトル（例: 第1回 時制の基本）" style="grid-column:1 / -1; padding:0.55rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff;">
@@ -3341,6 +3347,62 @@
       </div>
       <p style="font-size:0.75rem; color:#71717a; margin:0 0 0.4rem;">「ログインできない」と言われたら → ①この表にそのメールがあるか（決済に使ったアドレスと違うことが多い）②状態が「有効」か「○/○ で解約」（その日までは入れます）か ③無ければ「Stripe から再取得」。</p>
       <div id="cvMembers" style="font-size:0.84rem; color:#a1a1aa; overflow-x:auto;"></div>
+
+      <!-- 🧮 通塾生のオプション「数学・理科・社会の動画（月3,000円）」の人に、科目の月額プランの全科目パスと同じ動画を付ける (2026-12-08)。
+           課金は月謝アプリ側。ここは視聴の権利だけ (GET/POST /api/admin/sp/grants)。メールアドレスは admin API からだけ読む (この HTML は PUBLIC)。 -->
+      <div id="spGrantBox" style="margin-top:1.1rem; padding:0.9rem 1rem; background:rgba(52,211,153,0.07); border:1px solid rgba(52,211,153,0.35); border-radius:10px;">
+        <h3 style="margin:0 0 0.3rem; font-size:0.95rem;">🧮 通塾生に全科目パスを付ける（オプション「数学・理科・社会の動画」）</h3>
+        <p style="font-size:0.78rem; color:#a1a1aa; margin:0 0 0.6rem; line-height:1.7;">オプションを付けた通塾生のメールアドレスを入れて「付ける」を押すと、視聴ページで数学・国語・理科・社会の塾の自作動画が見られるようになり、ログインリンクのメールが届きます（月謝は今までどおり月謝アプリで受け取ります）。オプションをやめた人は「外す」を押してください。</p>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+          <input id="spgEmail" type="email" placeholder="メールアドレス" style="flex:1 1 220px; padding:0.5rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff;">
+          <input id="spgNote" type="text" placeholder="メモ（任意・例: 高2 通塾）" style="flex:1 1 160px; padding:0.5rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff;">
+          <button id="spgAdd" type="button" style="padding:0.5rem 1rem; background:linear-gradient(135deg,#34d399,#059669); border:0; border-radius:8px; color:#062; font-weight:800; cursor:pointer;">付ける</button>
+          <span id="spgMsg" style="font-size:0.82rem;"></span>
+        </div>
+        <div id="spgList" style="margin-top:0.6rem; font-size:0.82rem; color:#a1a1aa;"></div>
+      </div>
+      <script>
+      (function () {
+        function esc(t) { var e = document.createElement('div'); e.textContent = (t == null ? '' : String(t)); return e.innerHTML.replace(/"/g, '&quot;'); }
+        async function api(path, init) {
+          var res = await window.AdminAuth.fetch(path, init || {}); var d = null; try { d = await res.json(); } catch (e) {}
+          if (!res.ok) throw new Error((d && d.detail) || ('HTTP ' + res.status)); return d;
+        }
+        async function load() {
+          var box = document.getElementById('spgList');
+          try {
+            var d = await api('/api/admin/sp/grants');
+            var rows = (d.grants || []);
+            box.innerHTML = rows.length ? rows.map(function (g) {
+              return '<div style="display:flex; gap:0.6rem; align-items:center; padding:0.25rem 0; border-bottom:1px solid rgba(255,255,255,0.06);">'
+                + '<span style="min-width:12rem; color:#fff;">' + esc(g.email) + '</span><span>' + esc(g.note) + '</span>'
+                + '<span>' + (g.active ? '✅ 見られる' : '— 外した') + '</span>'
+                + '<button type="button" data-email="' + esc(g.email) + '" data-on="' + (g.active ? '0' : '1') + '" style="padding:0.2rem 0.6rem; border:1px solid rgba(255,255,255,0.2); border-radius:6px; background:rgba(255,255,255,0.08); color:#fff; cursor:pointer; font-size:0.76rem;">' + (g.active ? '外す' : 'もう一度付ける') + '</button></div>';
+            }).join('') : 'まだ誰にも付けていません。';
+          } catch (e) { box.textContent = '読み込めませんでした: ' + e.message; }
+        }
+        async function setGrant(email, on, note) {
+          var msg = document.getElementById('spgMsg');
+          try {
+            var r = await api('/api/admin/sp/grants', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email, note: note || '', active: on }) });
+            msg.textContent = on ? ('付けました' + (r.mailed ? '（ログインリンクを送りました）' : '')) : '外しました'; msg.style.color = '#34d399';
+            load();
+          } catch (e) { msg.textContent = e.message; msg.style.color = '#f87171'; }
+        }
+        document.addEventListener('DOMContentLoaded', function () {
+          var add = document.getElementById('spgAdd'); if (!add) return;
+          add.addEventListener('click', function () {
+            var em = document.getElementById('spgEmail').value.trim(); if (!em) return;
+            setGrant(em, true, document.getElementById('spgNote').value.trim());
+          });
+          document.getElementById('spgList').addEventListener('click', function (e) {
+            var b = e.target.closest('button[data-email]'); if (!b) return;
+            setGrant(b.getAttribute('data-email'), b.getAttribute('data-on') === '1', '');
+          });
+          if (window.AdminAuth) setTimeout(load, 800);
+        });
+      })();
+      </script>
     </section>
 
     <!-- ========================================== -->
@@ -14744,7 +14806,8 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
   <script>
   // 🎥 月額講座 (動画配信): /api/admin/course/* を呼ぶ。通塾クラスの IIFE とは別スコープ。
   (function () {
-    var COURSE_NAMES = { kaishaku: '英文解釈講座', bunpo: '英文法講座', kyotsu: '共通テスト対策講座' };
+    var COURSE_NAMES = { kaishaku: '英文解釈講座', bunpo: '英文法講座', kyotsu: '共通テスト対策講座',
+      'sp-math': '数学（塾の自作動画）', 'sp-kokugo': '国語（塾の自作動画）', 'sp-rika': '理科（塾の自作動画）', 'sp-shakai': '社会（塾の自作動画・順次公開）' };
     // ★引用符も逃がす: 取り込みで YouTube の動画名 (他人が付けた文字列) が data-title="…" に入るようになった (2026-10-05 レビュー)。
     function esc(t) { var e = document.createElement('div'); e.textContent = (t == null ? '' : String(t)); return e.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
     async function cvJson(path, init) {
