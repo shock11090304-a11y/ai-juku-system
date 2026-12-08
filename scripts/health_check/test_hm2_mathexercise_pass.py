@@ -226,7 +226,23 @@ def main():
     plk = client.get("/api/admin/hm2/purchases", headers=ADMIN).json()
     rowk = [p_ for p_ in plk["purchases"] if p_["email"] == "kiso@example.invalid"]
     check("K7. 購入一覧で割引の購入とわかる", rowk and "基礎パスご購入者の割引" in rowk[0]["plan_name"] and rowk[0]["amount"] == 4980, rowk)
-    conn = mod.db(); c = conn.cursor(); c.execute("DELETE FROM hm2_purchases WHERE session_id = 'cs_live_k1'"); c.execute("DELETE FROM hm2_holds"); conn.commit(); conn.close()
+    # 点検で出た3点 (12-09)
+    created_1208 = int(datetime.datetime(2026, 12, 8, 23, 30, tzinfo=mod.JST).timestamp())
+    mod._hm2_webhook_record({"id": "cs_live_late", "created": created_1208, "payment_status": "paid", "livemode": True, "amount_total": 6980,
+                             "customer_details": {"email": "late@example.invalid", "name": ""},
+                             "metadata": {"system": "juku-payment-mathexercise", "plan": "hm2-monitor"}})
+    check("K8. 後から記録しても期限の起点は支払いの日 (created の JST 日付 12-08 → 2027-05-08)",
+          mod._hm2_access("late@example.invalid")["until"] == "2027-05-08", mod._hm2_access("late@example.invalid"))
+    conn = mod.db(); c = conn.cursor()
+    c.execute("INSERT INTO hm2_purchases (session_id, email, plan, amount, status, livemode, view_until) VALUES (?,?,?,?,?,?,?)",
+              ("cs_live_old", "old@example.invalid", "hm2-monitor", 6980, "paid", 1, "2026-11-30"))
+    c.execute("INSERT INTO hm2_holds (session_id, email, expires_at) VALUES (?,?,?)", ("cs_hold_old", "old@example.invalid", int(time.time()) + 600))
+    c.execute("INSERT INTO hm1_purchases (session_id, email, plan, amount, status, livemode, view_until) VALUES (?,?,?,?,?,?,?)",
+              ("cs_test_h1t", "testkiso@example.invalid", "hm1-monitor", 4980, "paid", 0, "2027-03-31"))
+    conn.commit(); conn.close()
+    check("K9. 期限が切れた前の購入者が開いた決済画面も押さえに数える", mod._hm2_live_holds() >= 1 and mod._hm2_live_holds(exclude_email="old@example.invalid") == mod._hm2_live_holds() - 1)
+    check("K10. テストモードの基礎パスの行では割引しない", mod._hm2_hm1_buyer("testkiso@example.invalid") is False and mod._hm2_hm1_buyer("kiso@example.invalid") is True)
+    conn = mod.db(); c = conn.cursor(); c.execute("DELETE FROM hm2_purchases WHERE session_id IN ('cs_live_k1', 'cs_live_late', 'cs_live_old')"); c.execute("DELETE FROM hm2_holds"); conn.commit(); conn.close()
     for k_ in [k_ for k_ in mod._RATE_LIMIT_STORE if k_[1] == "hm2_checkout_hold"]:   # K で開いた決済画面の数を、K の前に戻す
         mod._RATE_LIMIT_STORE.pop(k_, None)
     mod._RATE_LIMIT_STORE.update(_holds_before)

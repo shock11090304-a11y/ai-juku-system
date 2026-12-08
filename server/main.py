@@ -64198,14 +64198,14 @@ def _hm2_add_months(day: str, months: int = HM2_VIEW_MONTHS) -> str:
 
 
 def _hm2_hm1_buyer(email: str) -> bool:
-    """基礎パス (hm1) の paid の行が同じメールにあるか (期限切れも含む・本番もテストも)。読めなければ例外。"""
+    """基礎パス (hm1) の本番の paid の行が同じメールにあるか (期限切れも含む・テストモードの行は数えない)。読めなければ例外。"""
     email = _course_norm_email(email)
     if not email:
         return False
     conn = db()
     try:
         c = conn.cursor()
-        c.execute("SELECT 1 FROM hm1_purchases WHERE email = ? AND status = 'paid' LIMIT 1", (email,))
+        c.execute("SELECT 1 FROM hm1_purchases WHERE email = ? AND status = 'paid' AND livemode = 1 LIMIT 1", (email,))
         return c.fetchone() is not None
     finally:
         conn.close()
@@ -64247,7 +64247,8 @@ def _hm2_live_holds(exclude_email: str = "") -> int:
         c = conn.cursor()
         c.execute("SELECT DISTINCT h.email FROM hm2_holds h WHERE h.expires_at > ? "
                   "AND NOT EXISTS (SELECT 1 FROM hm2_purchases p WHERE p.session_id = h.session_id) "
-                  "AND NOT EXISTS (SELECT 1 FROM hm2_purchases q WHERE q.email = h.email AND q.status = 'paid')", (int(_t.time()),))
+                  "AND NOT EXISTS (SELECT 1 FROM hm2_purchases q WHERE q.email = h.email AND q.status = 'paid' AND q.view_until >= ?)",
+                  (int(_t.time()), _winter_today()))   # 期限切れの前の購入がある人の開き直しも押さえに数える
         emails = {r["email"] for r in c.fetchall()}
     finally:
         conn.close()
@@ -64292,7 +64293,7 @@ def _hm2_access(email: str, today: Optional[str] = None, strict: bool = False) -
 
 
 def _hm2_keys_for_email(email: str, today: Optional[str] = None) -> list:
-    """視聴ページ用: 期間中なら [hm2-basic]、でなければ []。"""
+    """視聴ページ用: 期間中なら [hm2-exercise]、でなければ []。"""
     return [HM2_COURSE_KEY] if _hm2_access(email, today)["until"] else []
 
 
@@ -64318,7 +64319,7 @@ def _hm2_buyers(today: Optional[str] = None) -> dict:
 
 
 def _hm2_published_videos(today: Optional[str] = None) -> list:
-    """講座 hm2-basic の、今日までに公開された動画 (公開日→登録順)。"""
+    """講座 hm2-exercise の、今日までに公開された動画 (公開日→登録順)。"""
     today = today or _winter_today()
     conn = db()
     try:
@@ -64504,7 +64505,12 @@ def _hm2_webhook_record(session: dict) -> bool:
         except Exception as e:
             log.error(f"[hm2] access lookup before record FAILED: {type(e).__name__}")
             return False   # DB が読めない → 記録もできないはず。webhook が 500 で再送させる
-        until = _hm2_add_months(_winter_today())   # 支払いの日 (JST) から 5 か月
+        # 起点は支払いの日 (Checkout の created を JST に)。毎朝の補いなどで後から記録しても期限はのびない
+        try:
+            _paid_day = datetime.fromtimestamp(int(session.get("created") or 0), JST).strftime("%Y-%m-%d") if session.get("created") else _winter_today()
+        except Exception:
+            _paid_day = _winter_today()
+        until = _hm2_add_months(_paid_day)   # 支払いの日 (JST) から 5 か月
         status = "refunded" if _winter_session_fully_refunded(session) else "paid"
         name = (cd.get("name") or "").strip()[:100]
         try:
