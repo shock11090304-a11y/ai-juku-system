@@ -392,7 +392,7 @@ def main():
     cv = client.get("/api/admin/course/videos", headers=ADMIN).json()
     h1c = [x for x in (cv.get("ep2_courses") or []) if x["key"] == "hm1-basic"]
     check("F10. CEO の動画登録の選択肢にパス (英検と同じ欄の後ろ・期間中の人数)", h1c and h1c[0]["active_members"] == len(mod._hm1_buyers()) >= 2
-          and [x["key"] for x in cv["ep2_courses"]] == ["ep2-step", "ep1-step", "hm1-basic"], cv.get("ep2_courses"))
+          and [x["key"] for x in cv["ep2_courses"]] == ["ep2-step", "ep1-step", "hm1-basic", "hm2-exercise"], cv.get("ep2_courses"))
 
     # ---- G. 署名付き webhook ----
     mod.get_stripe = _orig_get_stripe

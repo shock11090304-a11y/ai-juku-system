@@ -328,6 +328,12 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_hm1_mathbasic_pass.py
+      # 📐 高校数学 入試標準の演習 見放題パス (/api/hm2/checkout・hm2_purchases・先着30名・支払いから5か月・基礎パスの人は2,000円引き) (2026-12-09)。Stripe とメールは偽物。
+      - name: 数学の演習パス 決済と視聴 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_hm2_mathexercise_pass.py
       # 🧮 科目の月額プラン (数学・国語・理科・社会・/api/sp/checkout・月額の定期課金・通塾生の付与) (2026-12-08)。Stripe とメールは偽物。
       - name: 科目の月額プラン 決済と視聴 回帰テスト
         if: ${{ !cancelled() }}

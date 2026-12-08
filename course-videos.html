@@ -103,6 +103,7 @@
         <p class="muted" id="ep2Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="ep1Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="hm1Note" hidden style="margin-top:0.4rem;"></p>
+        <p class="muted" id="hm2Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="spNote" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="nmNote" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" style="margin-top:0.4rem;">このページはブックマークかホーム画面への追加をおすすめします（同じブラウザなら 30 日間、次回からメールなしで開けます）。</p>
@@ -197,6 +198,8 @@
         (me.ep1 || []).forEach(function (w) { winter[w.key] = w; });
         // 📐 数学の見放題パス (me.hm1): 数学Ⅰ 第01章から順 (古い順) に並べる
         (me.hm1 || []).forEach(function (w) { winter[w.key] = w; });
+        // 📐 数学の演習パス (me.hm2): 同じく数学Ⅰ 第01章から順 (古い順) に並べる
+        (me.hm2 || []).forEach(function (w) { winter[w.key] = w; });
         // 📚 教材の直販 (me.nm): PDF は「📄 教材（PDF）」から。登録順 (古い順) に並べる
         (me.nm || []).forEach(function (w) { winter[w.key] = w; });
         // 🧮 科目の月額プラン (me.sp): 講座の順 (古い順) に並べ、題の頭の【…】ごとにまとめる。英語の月額講座の「毎週月曜」の案内は出さない
@@ -234,6 +237,10 @@
         $('hm1Note').hidden = !(me.hm1 || []).length;
         if ((me.hm1 || []).length) {
           $('hm1Note').textContent = '高校数学 文系の基礎講座の動画は、数学Ⅰ 第01章から順に並びます（数学Ⅰ → 数学A → 数学Ⅱ → 数学B → 数学C）。各動画の「📄 教材（PDF）」から、その回の問題冊子・解答用紙・解答解説・授業ノートを開けます。視聴は ' + fmtDateJpY(me.hm1_view_until) + ' までです。';
+        }
+        $('hm2Note').hidden = !(me.hm2 || []).length;
+        if ((me.hm2 || []).length) {
+          $('hm2Note').textContent = '高校数学 入試標準の演習の動画は、数学Ⅰ 第01章から順に並びます（数学Ⅰ → 数学A → 数学Ⅱ → 数学B → 数学C）。各動画の「📄 教材（PDF）」から、その回の問題冊子と解答解説を開けます。先に問題を解いてから解説をご覧ください。視聴は ' + fmtDateJpY(me.hm2_view_until) + ' までです。';
         }
         $('nmNote').hidden = !(me.nm || []).length;
         if ((me.nm || []).length) {
