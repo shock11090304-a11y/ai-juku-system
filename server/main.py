@@ -9206,7 +9206,17 @@ def student_admission_likelihood(
     if not result:
         raise HTTPException(status_code=404, detail="生徒が見つかりません")
 
-    # キャッシュ更新
+    # 🤖 [2026-12-10 塾長「生徒の部分は常に AI で分析して最新の状態に」] AI の結果があれば AI の点・文を返す。
+    #   記録が変わっていれば ai.status='stale' (画面が POST …/ai-refresh で AI に分析し直させる)。式の結果でキャッシュは上書きしない。
+    try:
+        merged = _admission_ai_merge(student_id, result)
+    except Exception as _ae:
+        log.warning(f"[AdmissionAI] merge failed sid={student_id}: {type(_ae).__name__}")
+        merged = None
+    if merged is not None:
+        return merged
+
+    # キャッシュ更新 (AI の結果がまだ無い生徒だけ・式の参考値)
     # 🛡️ 3 視点 review 致命傷 fix 2026-05-26: race condition 対策で UPSERT を原子化
     # SELECT → INSERT 非原子的だと連打で UniqueViolation 500 が出る
     conn = db()
@@ -9251,10 +9261,10 @@ def admin_admission_recompute_all(authorization: Optional[str] = Header(None), l
         limit = max(1, min(int(limit or 2000), 5000))
     except (TypeError, ValueError):
         limit = 2000
-    return _recompute_admission_all(limit)
+    return _recompute_admission_all(limit, ai=False)   # ボタンからは AI を回さない (Vercel 120 秒・二度押しで長時間課金しないため)
 
 
-def _recompute_admission_all(limit: int = 2000) -> dict:
+def _recompute_admission_all(limit: int = 2000, ai: bool = True) -> dict:
     """🎯 現役生徒 (status IN ('trial','paid')・合成除外) の合格可能性スコアを全員分再計算してキャッシュ更新。
     呼び元: 手動ボタン (/api/admin/admission/recompute-all) と、2026-09-06 からは毎日 JST 4:00 の
     弱点集計 scheduler (_weakness_aggregation_scheduler)。生徒ごとに接続を取り直すので長い
@@ -9272,16 +9282,70 @@ def _recompute_admission_all(limit: int = 2000) -> dict:
             (limit,),
         )
         ids = [r["id"] for r in c.fetchall()]
+        # 🤖 毎朝 AI で分析し直すのは直近 14 日にログインした生徒だけ (見ない生徒の分まで AI を回さない・開いたときに画面が直す)
+        _recent = set()
+        try:
+            _since = (datetime.now(timezone.utc) - timedelta(days=14)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+            c.execute("SELECT id FROM students WHERE last_login_at >= ?", (_since,))
+            _recent = {int(r["id"]) for r in c.fetchall()}
+        except Exception:
+            conn.rollback()
     finally:
         conn.close()
 
     updated, failed = 0, 0
+    ai_refreshed, ai_failed = 0, 0
+    _ai_budget = _admission_ai_nightly_cap() if (ai and _admission_ai_enabled()) else 0
     for sid in ids:
         try:
             result = _calculate_admission_likelihood(sid)
             if not result:
                 failed += 1
                 continue
+            # 🤖 [2026-12-10] AI の結果がある生徒は、記録が変わったときだけ AI に分析し直させる (式の値で上書きしない)
+            try:
+                _st = _admission_ai_status(sid, result)
+            except Exception:
+                _st = None
+            if _st is not None and _st.get("has_ai"):
+                if _st.get("stale") and _ai_budget > 0 and _st.get("eligible") and int(sid) in _recent:
+                    _ai_budget -= 1
+                    try:
+                        if _admission_ai_refresh(sid, force=False, source="nightly").get("ok"):
+                            ai_refreshed += 1
+                        else:
+                            ai_failed += 1
+                    except Exception as _re:
+                        ai_failed += 1
+                        log.warning(f"[AdmissionAI] nightly sid={sid} failed: {type(_re).__name__}")
+                # AI の点・文はそのまま、内訳 (学習時間など) と残り日数だけ今の値にする (AI の結果は内訳の ai に残す)
+                try:
+                    _c = _admission_ai_cache(sid) or {}
+                    _bd = dict(result.get("breakdown") or {})
+                    if _c.get("ai"):
+                        _bd["ai"] = _c["ai"]
+                    conn3 = db()
+                    try:
+                        conn3.cursor().execute(
+                            "UPDATE admission_likelihood SET breakdown_json = ?, days_remaining = ?, target_university = ? WHERE student_id = ?",
+                            (json.dumps(_bd, ensure_ascii=False), result["days_remaining"], result["target_university"], sid))
+                        conn3.commit()
+                    finally:
+                        conn3.close()
+                except Exception as _ue:
+                    log.warning(f"[AdmissionAI] nightly breakdown sid={sid} failed: {type(_ue).__name__}")
+                updated += 1
+                continue
+            if _st is not None and _st.get("eligible") and _ai_budget > 0 and int(sid) in _recent:
+                _ai_budget -= 1
+                try:
+                    if _admission_ai_refresh(sid, force=False, source="nightly").get("ok"):
+                        ai_refreshed += 1
+                        updated += 1
+                        continue
+                except Exception as _re:
+                    log.warning(f"[AdmissionAI] nightly sid={sid} failed: {type(_re).__name__}")
+                ai_failed += 1
             conn2 = db()
             try:
                 cc = conn2.cursor()
@@ -9312,7 +9376,423 @@ def _recompute_admission_all(limit: int = 2000) -> dict:
         except Exception as e:
             failed += 1
             log.warning(f"[admission recompute] sid={sid} failed: {e}")
-    return {"ok": True, "updated": updated, "failed": failed, "total": len(ids)}
+    return {"ok": True, "updated": updated, "failed": failed, "total": len(ids),
+            "ai_refreshed": ai_refreshed, "ai_failed": ai_failed}
+
+
+# ===========================================================================================
+# 🤖 合格可能性スコアを AI (Opus 5.5) で分析する (2026-12-10 塾長「ここの合格可能性スコアは生徒の部分に関しては常に AI で分析して
+#   最新の状態にしてください」)。
+#   ・材料: 学年・志望 (目標の文)・本番日と残り日数・外部模試 (直近 3 回の科目別偏差値・判定)・内蔵模試・科目ごとの正答率 (直近 30/90 日)・
+#     正答率の低い単元・学習時間 (週ごと 4 週)・宿題の提出状況・式の参考値と内訳。★名前・メールは渡さない。
+#   ・点の決まり (式と同じ方針を守る): 式の参考値 ±15 の中・模試なし → 69 まで・客観データ (演習 10 問 / 模試) なし → 55 まで・5〜95。
+#     登録 7 日未満や記録が無い生徒は AI を使わない (式の「データ蓄積中」のまま)。
+#   ・新しさ: 材料の指紋 (fp) が前回の AI と違えば ai.status='stale' → 画面が POST /api/student/admission-likelihood/ai-refresh を呼ぶ。
+#     毎朝 4:00 の一括再計算でも、記録が変わった生徒を AI で分析し直す (ADMISSION_AI_NIGHTLY_CAP 人まで)。
+#   ・AI の結果は admission_likelihood の score / analysis_text と breakdown_json["ai"] に置く (列を足さない = 起動時 DDL なし)。
+#   ・AI学習アプリ (ライト) の生徒は Sonnet (_call_anthropic_safe が student_id で決める)・回数は数えない (skip_light)。
+#     塾生アプリのみ (AIなし) の生徒は middleware が 403 (このルートは許可集合に無い)。
+#   ・止めるのは env ADMISSION_AI_ENABLED=0 (式の参考値に戻る・呼ぶたびに読む)。
+ADMISSION_AI_MODEL = "claude-opus-5-5"
+_ADMISSION_AI_REFRESH_LOCK = threading.Lock()
+_ADMISSION_AI_LAST = {}   # sid -> time.time() (同じ生徒の AI を短い間隔で何度も走らせない)
+
+
+def _admission_ai_enabled() -> bool:
+    return os.getenv("ADMISSION_AI_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _admission_ai_nightly_cap() -> int:
+    try:
+        return max(0, min(500, int(os.getenv("ADMISSION_AI_NIGHTLY_CAP") or "120")))
+    except ValueError:
+        return 120
+
+
+def _admission_ai_daily_cap() -> int:
+    """1 人 1 日 (JST) に AI で分析し直す回数の上限 (ドリルと画面を行き来するたびに回さない・DB に残すので再起動でも戻らない)。"""
+    try:
+        return max(1, min(50, int(os.getenv("ADMISSION_AI_DAILY_CAP") or "6")))
+    except ValueError:
+        return 6
+
+
+def _admission_ai_material(student_id: int, formula: dict) -> dict:
+    """AI に渡す材料 (名前・メールなし)。指紋 (fp) は残り日数・時刻を含めない (毎日変わらないように)。"""
+    b = dict((formula or {}).get("breakdown") or {})
+    out = {"grade": "", "goal": "", "exam_date": b.get("exam_date"), "exam_basis": b.get("exam_basis"),
+           "mocks": [], "internal_mock_dev": b.get("mock_deviation"), "subjects": [], "weak": [],
+           "study_weeks": [], "homework": None,
+           "formula": {k: b.get(k) for k in ("baseline", "study_hours_30d", "true_weakness_count", "lesson_print_downloads",
+                                               "vocab_progress", "perf_attempts_90d", "perf_accuracy", "eval_deviation",
+                                               "has_objective", "goal_levels")},
+           "formula_score": (formula or {}).get("score")}
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT grade, goal, ai_disabled, ai_trial_until FROM students WHERE id = ?", (int(student_id),))
+        r = c.fetchone()
+        if r:
+            out["grade"] = str(r["grade"] or "")[:20]
+            _g = str(r["goal"] or "")[:200]
+            _g = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "", _g)          # メールは渡さない
+            _g = re.sub(r"\d{2,4}[-‐ー−]?\d{2,4}[-‐ー−]?\d{3,4}", "", _g)  # 電話番号も
+            out["goal"] = _g.strip()
+            try:
+                out["ai_blocked"] = bool(_ai_blocked_now(r["ai_disabled"], r["ai_trial_until"]))
+            except Exception:
+                out["ai_blocked"] = False
+        try:
+            c.execute("SELECT exam_name, exam_date, subject, score, max_score, deviation, judgement, target_university "
+                      "FROM exam_results WHERE student_id = ? ORDER BY exam_date DESC, id DESC LIMIT 40", (int(student_id),))
+            by_exam = {}
+            for x in c.fetchall():
+                key = (str(x["exam_name"] or "")[:60], str(x["exam_date"] or "")[:10])
+                if key not in by_exam and len(by_exam) >= 3:
+                    continue
+                e = by_exam.setdefault(key, {"name": key[0], "date": key[1], "rows": []})
+                e["rows"].append({"subject": str(x["subject"] or "")[:20],
+                                  "score": x["score"], "max": x["max_score"],
+                                  "dev": (round(float(x["deviation"]), 1) if x["deviation"] is not None else None),
+                                  "judge": str(x["judgement"] or "")[:4] or None,
+                                  "target": str(x["target_university"] or "")[:40] or None})
+            out["mocks"] = list(by_exam.values())
+        except Exception:
+            conn.rollback()
+        try:
+            for days in (30, 90):
+                since = (datetime.now(timezone.utc) - timedelta(days=days)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+                c.execute("SELECT subject, COUNT(*) AS n, AVG(CASE WHEN is_correct IS NOT NULL THEN is_correct ELSE NULL END) AS acc "
+                          "FROM question_attempts WHERE student_id = ? AND created_at >= ? GROUP BY subject", (int(student_id), since))
+                for x in c.fetchall():
+                    if not x["n"]:
+                        continue
+                    out["subjects"].append({"days": days, "subject": _weekly_subject_label(x["subject"]), "n": int(x["n"]),
+                                            "acc": (round(float(x["acc"]) * 100) if x["acc"] is not None else None)})
+        except Exception:
+            conn.rollback()
+        try:
+            c.execute("SELECT subject, topic, qa_attempts, qa_accuracy FROM student_weakness WHERE student_id = ? "
+                      "AND qa_attempts >= 3 AND qa_accuracy IS NOT NULL AND qa_accuracy < 0.8 "
+                      "ORDER BY qa_accuracy ASC, qa_attempts DESC LIMIT 6", (int(student_id),))
+            out["weak"] = [{"subject": _weekly_subject_label(x["subject"]), "unit": str(x["topic"] or "")[:40],
+                            "n": int(x["qa_attempts"] or 0), "acc": round(float(x["qa_accuracy"]) * 100)} for x in c.fetchall()]
+        except Exception:
+            conn.rollback()
+        try:
+            JST = timezone(timedelta(hours=9))
+            today = datetime.now(JST).date()
+            c.execute("SELECT studied_date, minutes FROM study_logs WHERE student_id = ? AND studied_date >= ?",
+                      (int(student_id), (today - timedelta(days=28)).isoformat()))
+            weeks = [0, 0, 0, 0]
+            for x in c.fetchall():
+                try:
+                    d = x["studied_date"]
+                    d = d if hasattr(d, "year") else datetime.strptime(str(d)[:10], "%Y-%m-%d").date()
+                    w = min(3, max(0, (today - d).days // 7))
+                    weeks[w] += int(x["minutes"] or 0)
+                except Exception:
+                    continue
+            out["study_weeks"] = [round(m / 60.0, 1) for m in weeks]   # [今週(直近7日), 1週前, 2週前, 3週前]
+        except Exception:
+            conn.rollback()
+    finally:
+        conn.close()
+    try:
+        lo, hi = _weekly_report_window()
+        hw = (_weekly_report_homework_batch([int(student_id)], lo, None) or {}).get(int(student_id))
+        if hw:
+            out["homework"] = {"pending": int(hw.get("pending") or 0), "overdue": int(hw.get("overdue") or 0)}
+    except Exception:
+        pass
+    # 指紋 = 「新しい記録が入ったか」だけ (演習・模試・学習記録・アプリ内模試の最後の行と数・宿題の数・志望・学年・本番日) + 週の番号。
+    #   直近 30/90 日の窓がずれるだけ (何もしていない生徒) では変えない = AI を回さない。週が変われば 1 回は分析し直す (残り日数が変わるため)。
+    marks = {}
+    conn = db()
+    try:
+        c = conn.cursor()
+        for tbl in ("question_attempts", "exam_results", "study_logs", "mock_exam_sessions"):
+            try:
+                c.execute(f"SELECT COUNT(*) AS n, MAX(id) AS m FROM {tbl} WHERE student_id = ?", (int(student_id),))
+                x = c.fetchone()
+                marks[tbl] = [int(x["n"] or 0), int(x["m"] or 0)]
+            except Exception:
+                conn.rollback()
+    finally:
+        conn.close()
+    iso = datetime.now(timezone(timedelta(hours=9))).isocalendar()
+    fp_src = {"marks": marks, "goal": out.get("goal"), "grade": out.get("grade"),
+              "exam_date": out.get("exam_date"), "week": f"{iso[0]}-{iso[1]}", "v": 1}
+    out["fp"] = hashlib.sha256(json.dumps(fp_src, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:20]
+    return out
+
+
+def _admission_ai_bounds(formula: dict) -> tuple:
+    """AI の点の範囲 (式の方針を守る)。"""
+    b = (formula or {}).get("breakdown") or {}
+    base = int((formula or {}).get("score") or 50)
+    lo, hi = max(5, base - 15), min(95, base + 15)
+    if b.get("eval_deviation") is None:
+        hi = min(hi, 69)
+    if not b.get("has_objective"):
+        hi = min(hi, 55)
+    lo = min(lo, hi)
+    return lo, hi
+
+
+def _admission_ai_eligible(formula: dict) -> bool:
+    """記録が少なすぎる生徒 (式が「データ蓄積中」と言う生徒) には AI を使わない。"""
+    a = str((formula or {}).get("analysis") or "")
+    return _admission_ai_enabled() and bool(ANTHROPIC_API_KEY) and not a.startswith("📊 データ蓄積中")
+
+
+def _admission_ai_cache(student_id: int) -> Optional[dict]:
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT score, previous_score, analysis_text, breakdown_json, generated_at FROM admission_likelihood WHERE student_id = ?",
+                  (int(student_id),))
+        r = c.fetchone()
+    finally:
+        conn.close()
+    if not r:
+        return None
+    try:
+        bj = json.loads(r["breakdown_json"] or "{}")
+    except Exception:
+        bj = {}
+    return {"score": r["score"], "previous_score": r["previous_score"], "analysis": r["analysis_text"],
+            "ai": (bj.get("ai") if isinstance(bj, dict) and isinstance(bj.get("ai"), dict) else None)}
+
+
+def _admission_ai_status(student_id: int, formula: dict, material: Optional[dict] = None) -> dict:
+    cache = _admission_ai_cache(student_id)
+    ai = (cache or {}).get("ai")
+    eligible = _admission_ai_eligible(formula)
+    if not eligible:
+        return {"has_ai": bool(ai), "stale": False, "eligible": False, "cache": cache}
+    m = material or _admission_ai_material(student_id, formula)
+    if m.get("ai_blocked"):   # 塾生アプリのみ (AIなし) の生徒はこの画面を見ない = AI を回さない
+        return {"has_ai": bool(ai), "stale": False, "eligible": False, "cache": cache}
+    return {"has_ai": bool(ai), "stale": (not ai) or ai.get("fp") != m.get("fp"), "eligible": True,
+            "cache": cache, "material": m}
+
+
+def _admission_ai_merge(student_id: int, formula: dict) -> Optional[dict]:
+    """GET 用: AI の結果があれば AI の点・文・次の一手を返す (式の内訳と残り日数はいまの値)。AI を使わない設定・生徒は None。"""
+    if not _admission_ai_enabled():
+        return None
+    st = _admission_ai_status(student_id, formula)
+    cache = st.get("cache") or {}
+    ai = cache.get("ai")
+    out = dict(formula)
+    if not st.get("eligible"):
+        return None if not ai else dict(out, ai={"status": "off"})
+    if ai:
+        out["score"] = cache.get("score")
+        out["previous_score"] = cache.get("previous_score") or 0
+        out["analysis"] = cache.get("analysis") or formula.get("analysis")
+    out["ai"] = {"status": "stale" if st.get("stale") else "fresh", "at": (ai or {}).get("at"),
+                 "model": (ai or {}).get("model"), "strengths": (ai or {}).get("strengths") or [],
+                 "next_actions": (ai or {}).get("next_actions") or [], "formula_score": formula.get("score"),
+                 "can_refresh": True}
+    return out
+
+
+def _admission_ai_prompt(m: dict, lo: int, hi: int, days_remaining) -> tuple:
+    system = (
+        "あなたは大学・高校受験の進路指導に詳しい塾のコーチです。生徒本人がアプリで読む「合格可能性スコア」を、"
+        "学習データから見積もります。★材料に無い事実 (模試の点・判定・志望校の難易度の断定など) を作らない。"
+        "★合否を約束する書き方はしない (「必ず」「確実」「保証」「間違いなく」は使わない)。合格可能性の点 (%) は画面に別に出るので文には書かない。"
+        "生徒の名前は知らされていないので書かない。"
+        "点は 0〜100 の整数で、指定された範囲の中から選ぶ。やさしい丁寧語 (です・ます)。"
+    )
+    lines = [f"学年: {m.get('grade') or '—'}", f"目標・志望 (本人の入力): {m.get('goal') or '未入力'}",
+             (f"本番想定日: {m.get('exam_date')} (残り {days_remaining} 日)" if m.get('exam_date') else "本番想定日: 未設定")]
+    for e in m.get("mocks") or []:
+        lines.append(f"外部模試 {e['name']} ({e['date']}): " + " / ".join(
+            f"{x['subject']}" + (f" {x['score']}/{x['max']}" if x.get('score') is not None and x.get('max') else "")
+            + (f" 偏差値{x['dev']}" if x.get('dev') is not None else "") + (f" 判定{x['judge']}" if x.get('judge') else "")
+            + (f" ({x['target']})" if x.get('target') else "") for x in e["rows"][:10]))
+    if m.get("internal_mock_dev") is not None:
+        lines.append(f"アプリ内の模試の推定偏差値 (最新): {m['internal_mock_dev']}")
+    subj = m.get("subjects") or []
+    if subj:
+        lines.append("演習の正答率: " + " / ".join(
+            f"{x['subject']} 直近{x['days']}日 (30日分を含む) {x['n']}問" if x['days'] == 90 else f"{x['subject']} 直近{x['days']}日 {x['n']}問" + (f" {x['acc']}%" if x.get('acc') is not None else "") for x in subj[:12]))
+    else:
+        lines.append("演習の記録: 直近 90 日はなし")
+    if m.get("weak"):
+        lines.append("正答率の低い単元: " + " / ".join(f"{w['subject']}「{w['unit']}」{w['acc']}% ({w['n']}問)" for w in m["weak"]))
+    sw = m.get("study_weeks") or []
+    if sw:
+        lines.append(f"本人がアプリに付けた学習記録の時間 (直近 7 日・その前の週…・アプリで解いた時間は含まない): {' / '.join(str(h) + '時間' for h in sw)}")
+    hw = m.get("homework") or {}
+    if hw:
+        lines.append(f"まだ出していない宿題・ドリル: {hw.get('pending', 0)}本 (うち〆を過ぎた {hw.get('overdue', 0)}本)")
+    f = m.get("formula") or {}
+    _fj = []
+    if f.get("vocab_progress"):
+        _fj.append(f"単語帳で覚えた語 {f.get('vocab_progress')}")
+    if f.get("lesson_print_downloads"):
+        _fj.append(f"配布プリントを開いた数 {f.get('lesson_print_downloads')}")
+    if f.get("true_weakness_count") is not None:
+        _fj.append(f"5問以上解いて正答率6割未満の単元 {f.get('true_weakness_count')}個")
+    lines.append(f"参考: 決まった式で出した点 {m.get('formula_score')}" + (f" (ほかの材料: {' / '.join(_fj)})" if _fj else "")
+                 + "。★式の項目名や計算のしかたは生徒に書かない。")
+    user = "\n".join(lines) + (
+        f"\n\n点は {lo}〜{hi} の範囲の整数で出してください (式の点から大きく離れる場合は理由を analysis に書く)。"
+        "\n次の JSON だけを出力してください (前後の説明・コードフェンスなし):\n"
+        '{"score": 整数, "analysis": "いまの見立て (80〜160字・根拠となる数字を 1〜2 個入れる)", '
+        '"strengths": ["よい点 (20〜40字)", "…"] (1〜2 個), '
+        '"next_actions": ["今週やること (20〜45字・材料にある単元や宿題に結びつける)", "…"] (2〜3 個)}'
+    )
+    return system, user
+
+
+def _admission_ai_parse(data: dict, lo: int, hi: int) -> Optional[dict]:
+    parsed = _ai_reply_json_dict(data)
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        score = int(round(float(parsed.get("score"))))
+    except (TypeError, ValueError):
+        return None
+    score = max(lo, min(hi, score))
+    analysis = str(parsed.get("analysis") or "").strip()[:240]
+    if len(analysis) < 20:
+        return None
+    _ls = [v for k in ("strengths", "next_actions") for v in (parsed.get(k) if isinstance(parsed.get(k), list) else [])]
+    _all = analysis + " " + " ".join(str(x) for x in _ls)
+    if re.search(r"必ず|確実|保証|間違いなく|合格できます|合格します", _all):
+        return None
+
+    def _lst(v, n, cap):
+        return [str(x).strip()[:cap] for x in (v if isinstance(v, list) else []) if str(x).strip()][:n]
+    acts = _lst(parsed.get("next_actions"), 3, 70)
+    if not acts:
+        return None
+    return {"score": score, "analysis": analysis, "strengths": _lst(parsed.get("strengths"), 2, 60),
+            "next_actions": acts}
+
+
+def _admission_ai_refresh(student_id: int, *, force: bool = False, source: str = "page") -> dict:
+    """AI に分析し直させて保存する。材料が前回と同じで force でなければ何もしない。DB の接続を持ったまま AI を待たない。"""
+    sid = int(student_id)
+    formula = _calculate_admission_likelihood(sid)
+    if not formula:
+        return {"ok": False, "reason": "not_found"}
+    if not _admission_ai_eligible(formula):
+        return {"ok": False, "reason": "not_eligible"}
+    st = _admission_ai_status(sid, formula)
+    m = st["material"]
+    if not force and not st.get("stale"):
+        return {"ok": True, "reason": "fresh"}
+    if not st.get("eligible"):
+        return {"ok": False, "reason": "not_eligible"}
+    _today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
+    _prev_ai = (st.get("cache") or {}).get("ai") or {}
+    _day_n = int(_prev_ai.get("day_n") or 0) if _prev_ai.get("day") == _today else 0
+    if _day_n >= _admission_ai_daily_cap():
+        return {"ok": False, "reason": "daily_cap"}
+    now = time.time()
+    with _ADMISSION_AI_REFRESH_LOCK:
+        last = _ADMISSION_AI_LAST.get(sid, 0)
+        gap = 600 if force else 120
+        if now - last < gap:
+            return {"ok": False, "reason": "too_soon", "retry_after": int(gap - (now - last))}
+        _ADMISSION_AI_LAST[sid] = now
+    lo, hi = _admission_ai_bounds(formula)
+    system, user = _admission_ai_prompt(m, lo, hi, formula.get("days_remaining"))
+    data = _call_anthropic_safe({
+        "model": ADMISSION_AI_MODEL, "max_tokens": 2500, "system": system,
+        "messages": [{"role": "user", "content": user}],
+        "_effort": "medium", "_deadline_s": 95, "_no_provider_fallback": True,
+    }, kind="admission_ai", student_id=sid, skip_light=True)
+    res = _admission_ai_parse(data, lo, hi)
+    if not res:
+        return {"ok": False, "reason": "bad_reply"}
+    cache = st.get("cache") or {}
+    old = cache.get("score")
+    try:
+        old = int(old) if old is not None else None
+    except (TypeError, ValueError):
+        old = None
+    prev = (cache.get("previous_score") or 0) if (old is None or old == res["score"]) else old
+    if old is None or not cache.get("ai"):   # 式から AI に替わった最初の回は ▲▼ を出さない (やり方が替わっただけ)
+        prev = 0
+    bd = dict(formula.get("breakdown") or {})
+    bd["ai"] = {"fp": m["fp"], "at": _utc_naive_iso(), "model": str(data.get("_actual_model") or data.get("model") or ADMISSION_AI_MODEL),
+                "strengths": res["strengths"], "next_actions": res["next_actions"], "formula_score": formula.get("score"),
+                "source": source, "day": _today, "day_n": _day_n + 1}
+    bj = json.dumps(bd, ensure_ascii=False)
+    conn = db()
+    try:
+        c = conn.cursor()
+        if USE_POSTGRES:
+            c.execute(
+                "INSERT INTO admission_likelihood (student_id, target_university, score, previous_score, "
+                "breakdown_json, analysis_text, days_remaining) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (student_id) DO UPDATE SET "
+                "target_university = EXCLUDED.target_university, score = EXCLUDED.score, "
+                "previous_score = EXCLUDED.previous_score, breakdown_json = EXCLUDED.breakdown_json, "
+                "analysis_text = EXCLUDED.analysis_text, days_remaining = EXCLUDED.days_remaining, "
+                "generated_at = CURRENT_TIMESTAMP",
+                (sid, formula["target_university"], res["score"], prev, bj, res["analysis"], formula["days_remaining"]))
+        else:
+            c.execute(
+                "INSERT OR REPLACE INTO admission_likelihood "
+                "(student_id, target_university, score, previous_score, breakdown_json, analysis_text, days_remaining, generated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)",
+                (sid, formula["target_university"], res["score"], prev, bj, res["analysis"], formula["days_remaining"]))
+        conn.commit()
+    finally:
+        conn.close()
+    log.info(f"[AdmissionAI] refreshed sid={sid} source={source} score={res['score']} formula={formula.get('score')}")
+    return {"ok": True, "reason": "refreshed"}
+
+
+@app.post("/api/student/admission-likelihood/ai-refresh")
+def student_admission_likelihood_ai_refresh(request: Request, payload: dict, authorization: Optional[str] = Header(None)):
+    """🤖 合格可能性スコアを AI で分析し直す (本人か管理者)。force=true は「🔄 再計算」(10 分に 1 回まで)。
+    返すのは GET と同じ形 (AI の結果)。"""
+    _check_rate_limit_caller(request, authorization, bucket="admission_ai_refresh", limit=6, window=60)
+    is_admin = False
+    auth_sid = None
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization[len("Bearer "):].strip()
+        if _verify_admin_token(tok):
+            is_admin = True
+        else:
+            claims = _verify_session_token(tok)
+            if claims and claims.get("student_id"):
+                try:
+                    auth_sid = int(claims["student_id"])
+                except (TypeError, ValueError):
+                    auth_sid = None
+    try:
+        sid = int((payload or {}).get("student_id"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="student_id 不正")
+    if not is_admin and auth_sid != sid:
+        raise HTTPException(status_code=403, detail="ログインが必要です")
+    if not _admission_ai_enabled():
+        raise HTTPException(status_code=409, detail="AI の分析は停止中です")
+    try:
+        r = _admission_ai_refresh(sid, force=bool((payload or {}).get("force")), source="button" if (payload or {}).get("force") else "page")
+    except Exception as e:
+        log.warning(f"[AdmissionAI] refresh failed sid={sid}: {type(e).__name__}")
+        r = {"ok": False, "reason": "ai_error"}
+    formula = _calculate_admission_likelihood(sid)
+    if not formula:
+        raise HTTPException(status_code=404, detail="生徒が見つかりません")
+    try:
+        out = _admission_ai_merge(sid, formula) or formula
+    except Exception as _me:
+        log.warning(f"[AdmissionAI] merge after refresh failed sid={sid}: {type(_me).__name__}")
+        out = formula
+    out["refresh"] = r
+    return out
 
 
 @app.get("/api/student/lesson-prints/by-goal")

@@ -951,6 +951,7 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
   替えない: Haiku (JSON の直し)・AI学習アプリ (ライト) の生徒 (student_id で判定 + 入口の middleware がライトのトークンを見たら ContextVar
   `_REQ_CALLER_LIGHT` に覚える = 生徒の ID を渡さない経路も Sonnet)。時間の枠 (`_deadline_s`) がある呼び出しでは、替えた Opus は枠の 65% まで
   (遅いときに Sonnet 5.5 の出番を残す。合計の待ち時間の上限は変わらない)。★戻すのは env `CLAUDE_DEFAULT_OPUS=0` (呼ぶたびに読む)。テスト `test_claude_default_opus.py`。
+- **合格可能性スコアを AI で (2026-12-10 塾長「生徒の部分は常に AI で分析して最新の状態に」)**: mypage の 📊 合格可能性スコアは、式の参考値 (`_calculate_admission_likelihood`) を土台に Opus 5.5 が点・見立て・よい点・今週やることを出す (`_admission_ai_refresh`)。材料は学年・志望・本番日・外部模試 (直近 3 回)・科目ごとの正答率・正答率の低い単元・学習時間・宿題 (名前・メールは渡さない)。点は式 ±15・模試なし 69 まで・客観データなし 55 まで。記録の少ない生徒 (「データ蓄積中」) は AI を使わない。新しさ: 指紋 (演習・模試・学習記録の行数・宿題の数・志望・週) が前回と違えば GET が `ai.status='stale'` → 画面が `POST /api/student/admission-likelihood/ai-refresh` (「🔄 再計算」は force・10 分に 1 回)。毎朝 4:00 の一括は直近 14 日にログインした生徒だけ AI (`ADMISSION_AI_NIGHTLY_CAP` 既定 120)・AI の結果を式で上書きしない。結果は `admission_likelihood` の score/analysis_text と breakdown_json の ai (列は足さない)。ライトは Sonnet・回数は数えない。1 回 約 10 秒・約 $0.02。★止めるのは env `ADMISSION_AI_ENABLED=0` (式に戻る・呼ぶたびに読む)。テスト `test_admission_ai.py`。
   ほかに替えないもの: ログインなしの /api/ 要求 (`_REQ_CALLER_ANON`・公開の AI ルート = 誰が叩いたか分からない。X-Cron-Secret の定期処理は Opus)・
   ライトの生徒へのなりすまし・最後が assistant の書き出し指定 (旧世代だけ)・内部キー `_keep_model` (添削の見直し = 1 回目と同じモデル)。
   週次の Batch (案3・案6) もライトの生徒は Sonnet 5.5 (`_weekly_batch_model`)。Vercel の中継 (120 秒) を通る /api/ai/call の

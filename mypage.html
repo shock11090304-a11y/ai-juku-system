@@ -189,8 +189,10 @@
           </div>
         </div>
         <div id="admAnalysis" style="padding:0.7rem 0.9rem; background:rgba(0,0,0,0.20); border-left:3pt solid #fbbf24; border-radius:6px; font-size:0.85rem; color:#fde68a; line-height:1.6; margin-bottom:0.6rem;">⏳ 計算中…</div>
+        <!-- 🤖 2026-12-10 塾長「生徒の部分は常に AI で分析して最新の状態に」: AI の よい点・今週やること -->
+        <div id="admAi" style="display:none; margin-bottom:0.6rem; font-size:0.8rem; color:#e2e8f0; line-height:1.6;"></div>
         <!-- 🎯 [adm-accuracy] 免責を内訳の外に常時表示 (details を開かないと見えなかった指摘の修正) -->
-        <div style="font-size:0.7rem; color:#a1a1aa; margin-bottom:0.6rem;">※ 学習記録・弱点・模試結果などから自動算出した参考値です (AI による合否予測ではありません)。</div>
+        <div id="admNote" style="font-size:0.7rem; color:#a1a1aa; margin-bottom:0.6rem;">※ 学習記録・弱点・模試結果などから自動算出した参考値です (AI による合否予測ではありません)。</div>
         <details style="background:rgba(0,0,0,0.15); border-radius:8px; padding:0.5rem 0.7rem;">
           <summary style="cursor:pointer; font-size:0.78rem; color:#cbd5e1; font-weight:700;">📊 スコア内訳</summary>
           <div id="admBreakdown" style="margin-top:0.6rem; font-size:0.75rem; color:#a1a1aa; line-height:1.7;"></div>
@@ -2730,7 +2732,77 @@
         const a = document.getElementById('admAnalysis');
         if (a) { a.textContent = '⚠️ 合格可能性を取得できませんでした（' + msg + '）。「🔄 再計算」でもう一度お試しください。'; }
       }
-      async function fetchAndRender() {
+      // 🤖 AI の結果 (よい点・今週やること・分析した日時)。記録が変わっていれば (ai.status='stale') AI に分析し直させる。
+      let aiBusy = false;
+      function renderAi(data) {
+        const box = document.getElementById('admAi');
+        const note = document.getElementById('admNote');
+        const ai = data && data.ai;
+        if (!box) return;
+        if (!ai || ai.status === 'off') {
+          box.style.display = 'none'; box.innerHTML = '';
+          if (note) note.textContent = '※ 学習記録・弱点・模試結果などから自動算出した参考値です (AI による合否予測ではありません)。';
+          return;
+        }
+        let h = '';
+        const _st = Array.isArray(ai.strengths) ? ai.strengths : [];
+        const _na = Array.isArray(ai.next_actions) ? ai.next_actions : [];
+        if (_st.length) {
+          h += '<div style="margin-bottom:0.35rem;"><b style="color:#86efac;">👍 よい点</b><ul style="margin:0.2rem 0 0 1.1rem; padding:0;">'
+            + _st.map(x => '<li>' + escapeHTML(x) + '</li>').join('') + '</ul></div>';
+        }
+        if (_na.length) {
+          h += '<div style="margin-bottom:0.35rem;"><b style="color:#fde68a;">🎯 今週やること</b><ul style="margin:0.2rem 0 0 1.1rem; padding:0;">'
+            + _na.map(x => '<li>' + escapeHTML(x) + '</li>').join('') + '</ul></div>';
+        }
+        let at = '';
+        if (ai.at) {
+          try { let _s = String(ai.at).replace(' ', 'T'); if (!/([zZ]|[+-]\d\d:?\d\d)$/.test(_s)) _s += 'Z';
+                const d = new Date(_s);
+                if (!isNaN(d.getTime())) at = d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }); } catch (e) {}
+        }
+        if (aiBusy) h += '<div style="color:#93c5fd;">🤖 AI が最新の記録で分析し直しています…（30秒ほど）</div>';
+        else if (ai.status === 'stale' && !ai.at && ai.can_refresh) h += '<div style="color:#93c5fd;">🤖 AI の分析を待っています…</div>';
+        else if (at) h += '<div style="color:#a1a1aa; font-size:0.72rem;">🤖 AI が ' + escapeHTML(at) + ' に分析' + (ai.status === 'stale' && ai.can_refresh ? '（新しい記録あり・分析し直します）' : '') + '</div>';
+        box.innerHTML = h; box.style.display = h ? '' : 'none';
+        if (note) note.textContent = ai.at
+          ? '※ 学習記録・模試・演習の結果を AI が読んで出した参考値です（決まった式の点から大きく離れないように出しています。AI の文が間違うこともあり、合否を約束するものではありません）。'
+          : '※ 学習記録・弱点・模試結果などから自動算出した参考値です (AI による合否予測ではありません)。';
+      }
+      async function aiRefresh(force) {
+        if (aiBusy) return;
+        aiBusy = true;
+        const box = document.getElementById('admAi');
+        if (box) { box.style.display = ''; box.insertAdjacentHTML('beforeend', '<div class="adm-ai-busy" style="color:#93c5fd;">🤖 AI が最新の記録で分析し直しています…（30秒ほど）</div>'); }
+        let data = null;
+        try {
+          const token = localStorage.getItem('ai_juku_session_token') || '';
+          const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 115000) : null;
+          try {
+            const r = await fetch(`${API_BASE}/api/student/admission-likelihood/ai-refresh`, Object.assign({
+              method: 'POST',
+              headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { 'Authorization': 'Bearer ' + token } : {}),
+              body: JSON.stringify({ student_id: student.id, force: !!force }),
+            }, ctrl ? { signal: ctrl.signal } : {}));
+            if (r.ok) data = await r.json();
+          } finally { if (timer) clearTimeout(timer); }
+        } catch (e) { console.warn('admission AI refresh failed:', e); }
+        aiBusy = false;
+        if (data && data.score != null) { applyData(data); }
+        else { await fetchAndRender(true); }
+        const rf = data && data.refresh;
+        const box2 = document.getElementById('admAi');
+        if (box2) box2.querySelectorAll('.adm-ai-busy').forEach(function (n) { n.remove(); });
+        if (box2 && force && (!rf || !rf.ok)) {
+          const msg = (rf && rf.reason === 'too_soon')
+            ? '🕒 AI の分析はさっき行ったばかりです。' + Math.ceil(((rf && rf.retry_after) || 60) / 60) + ' 分ほどあとにもう一度押してください。'
+            : '⚠️ AI の分析ができませんでした。少し時間をおいてもう一度押してください。';
+          box2.style.display = ''; box2.insertAdjacentHTML('beforeend', '<div style="color:#fca5a5; font-size:0.72rem;">' + escapeHTML(msg) + '</div>');
+        }
+      }
+      let applyData = function () {};
+      async function fetchAndRender(noAi) {
         try {
           const token = localStorage.getItem('ai_juku_session_token') || '';
           const headers = token ? { 'Authorization': 'Bearer ' + token } : {};
@@ -2747,6 +2819,14 @@
           }
           const data = await res.json();
           if (!data || data.score == null) { section.style.display = 'none'; return; }
+          applyData(data);
+          if (!noAi && data.ai && data.ai.status === 'stale' && data.ai.can_refresh) aiRefresh(false);
+        } catch (e) {
+          console.warn('Admission likelihood fetch failed:', e);
+          showFetchError((e && e.name === 'AbortError') ? 'タイムアウト' : '通信エラー');
+        }
+      }
+      applyData = function (data) {
           section.style.display = '';
           document.getElementById('admScore').textContent = data.score;
           const delta = (data.score || 0) - (data.previous_score || 0);
@@ -2762,6 +2842,8 @@
           document.getElementById('admUniv').textContent = data.target_university || '志望校未設定';
           document.getElementById('admDays').textContent = data.days_remaining || '--';
           document.getElementById('admAnalysis').textContent = data.analysis || '';
+          window.__admLastAi = data.ai || null;
+          renderAi(data);
           // 内訳
           const b = data.breakdown || {};
           const breakdownEl = document.getElementById('admBreakdown');
@@ -2791,9 +2873,10 @@
               const msg = document.getElementById('admExamDateMsg');
               edSave.disabled = true;
               try {
+                const _tk = localStorage.getItem('ai_juku_session_token') || '';
                 const r2 = await fetch(`${API_BASE}/api/student/profile`, {
                   method: 'PATCH',
-                  headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+                  headers: Object.assign({ 'Content-Type': 'application/json' }, _tk ? { 'Authorization': 'Bearer ' + _tk } : {}),
                   body: JSON.stringify({ student_id: student.id, exam_target_date: (inp && inp.value) || '' }),
                 });
                 if (!r2.ok) { let dtl = ''; try { dtl = (await r2.json()).detail || ''; } catch {} throw new Error(dtl || ('HTTP ' + r2.status)); }
@@ -2806,14 +2889,14 @@
               }
             });
           }
-        } catch (e) {
-          console.warn('Admission likelihood fetch failed:', e);
-          showFetchError((e && e.name === 'AbortError') ? 'タイムアウト' : '通信エラー');
-        }
-      }
+      };
       fetchAndRender();
       const refreshBtn = document.getElementById('admissionRefreshBtn');
-      if (refreshBtn) refreshBtn.addEventListener('click', fetchAndRender);
+      // 🔄 再計算 = AI に今の記録で分析し直させる (AI を使わない生徒・停止中は従来どおり式で計算し直す)
+      if (refreshBtn) refreshBtn.addEventListener('click', function () {
+        const ai = window.__admLastAi;
+        if (ai && ai.status !== 'off') aiRefresh(true); else fetchAndRender();
+      });
     }
 
     // 📚 配布プリント (2026-05-26 塾長指示「全自動・公開a・改訂a」)
