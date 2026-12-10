@@ -611,8 +611,8 @@
         <button type="button" onclick="waLoad()" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🔄 読み込む</button>
         <button id="waApproveBtn" type="button" onclick="waAct('approve')" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.35rem 0.85rem;border-radius:8px;font-size:0.8rem;font-weight:800;cursor:pointer;">✅ 承認 (新しいコメントで送る)</button>
         <button id="waUnapproveBtn" type="button" onclick="waAct('unapprove')" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">↩️ 承認を取り消す</button>
-        <button type="button" onclick="waAct('collect')" title="日曜 16 時に頼んだ結果を今すぐ読みます (自動でも 2 分ごとに読みます)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">📥 結果を読む</button>
-        <button type="button" onclick="waAct('prepare')" title="16 時を待たずに今すぐ頼みます (同じ週に頼み済みなら何もしません)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🛠 今すぐ作る</button>
+        <button id="waCollectBtn" type="button" onclick="waAct('collect')" title="日曜 16 時に頼んだ結果を今すぐ読みます (自動でも 2 分ごとに読みます)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">📥 結果を読む</button>
+        <button id="waPrepareBtn" type="button" onclick="waAct('prepare')" title="16 時を待たずに今すぐ頼みます (同じ週に頼み済みなら何もしません)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🛠 今すぐ作る</button>
         <span id="waMsg" style="font-size:0.76rem;"></span>
       </div>
       <div style="font-size:0.74rem;color:#a1a1aa;line-height:1.65;margin-bottom:0.55rem;">
@@ -16387,20 +16387,32 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       if (!out) return;
       var modeJa = { review: '確認モード (承認した週だけ新しいコメント)', live: '本番 (承認なしで新しいコメント)', off: '停止中 (従来のコメントだけ)' }[d.mode] || d.mode;
       var b = d.batch || {};
-      var stJa = { submitted: '作成中', collected: 'できあがり', canceled: '時間切れで取り消し (従来のコメントで送ります)', failed: '頼めませんでした', empty: '対象の生徒なし' }[b.state] || 'まだ頼んでいません';
+      var stJa = { submitting: '頼んでいるところ', submitted: '作成中', collected: 'できあがり', canceled: '時間切れで取り消し (従来のコメントで送ります)', failed: '頼めませんでした', empty: '対象の生徒なし' }[b.state] || 'まだ頼んでいません';
       var appr = d.review && d.review.approved_at;
+      // この週はもう送った (平日に開いたとき): 承認・作り直しはできない。次の日曜の予定を出す。
+      _waSetButtons(d);
+      if (d.sent_done) {
+        var done = '<div style="font-size:0.82rem;color:#e5e7eb;margin-bottom:0.6rem;line-height:1.7;">'
+          + '週: <b>' + _waE(d.week) + '</b> (日曜) の分は<b>送信済み</b>です' + (appr ? ' (新しいコメントで送りました)' : (d.mode === 'live' ? '' : ' (従来のコメントで送りました)'))
+          + '。<br>次は <b>' + _waE(d.next_week) + ' (日曜) ' + _waE(d.hour_jst) + ':00</b> に作ります。下はこの週の控えです。</div>';
+        out.innerHTML = done + _waRows(d, true);
+        return;
+      }
       var head = '<div style="font-size:0.82rem;color:#e5e7eb;margin-bottom:0.6rem;line-height:1.7;">'
         + '週: <b>' + _waE(d.week) + '</b> (日曜) ・ モード: <b>' + _waE(modeJa) + '</b><br>'
         + '状態: <b>' + _waE(stJa) + '</b>' + (b.n ? ' ・ 頼んだ ' + _waE(b.n) + ' 件' : '') + (b.state === 'collected' ? ' ・ できた ' + _waE(b.ok || 0) + ' 件' + (b.bad ? ' (作れなかった ' + _waE(b.bad) + ' 件は従来のコメント)' : '') + (b.cost_usd != null ? ' ・ 費用 約 $' + _waE(b.cost_usd) : '') : '')
-        + '<br>' + (appr ? '<span style="color:#86efac;font-weight:800;">✅ 承認済み</span>' : (d.mode === 'review' ? '<span style="color:#fcd34d;font-weight:800;">⏳ まだ承認していません (承認しなければ従来のコメントで送ります)</span>' : ''))
+        + '<br>' + (appr ? '<span style="color:#86efac;font-weight:800;">✅ 承認済み</span>' : (d.mode === 'review' ? '<span style="color:#fcd34d;font-weight:800;">⏳ まだ承認していません (19:00 までに承認しなければ従来のコメントで送ります)</span>' : (d.mode === 'live' ? '<span style="color:#93c5fd;">承認なしで新しいコメントを送る設定です</span>' : '')))
         + '</div>';
+      out.innerHTML = head + _waRows(d, false);
+    }
+    function _waRows(d, readOnly) {
       var rows = (d.items || []).map(function (it) {
         var bs = it.basis || {};
         var gp = (it.growth_points || []).map(function (g) { return '<li style="margin:0 0 4px;">' + _waE(g) + '</li>'; }).join('');
         return '<div style="border:1px solid ' + (it.rejected ? '#7f1d1d' : '#334155') + ';border-radius:10px;padding:0.7rem 0.85rem;margin-bottom:0.55rem;background:' + (it.rejected ? 'rgba(127,29,29,0.12)' : 'rgba(15,23,42,0.5)') + ';">'
           + '<div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">'
           + '<div style="font-weight:800;color:#e9d5ff;">' + _waE(it.name || ('#' + it.student_id)) + ' <span style="color:#94a3b8;font-weight:400;font-size:0.76rem;">' + _waE(it.grade) + ' ・ 約' + _waE(bs.hours != null ? bs.hours : '—') + '時間 ・ ' + _waE(bs.problems != null ? bs.problems : '—') + '問 ・ 正答率 ' + _waE(bs.accuracy != null ? bs.accuracy : '—') + '%</span></div>'
-          + (it.rejected
+          + (readOnly ? (it.rejected ? '<span style="color:#fca5a5;font-size:0.74rem;">従来のコメント</span>' : '') : it.rejected
               ? '<button type="button" onclick="waAct(\'unreject\',' + Number(it.student_id) + ')" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">↩️ 新しいコメントに戻す</button>'
               : '<button type="button" onclick="waAct(\'reject\',' + Number(it.student_id) + ')" style="background:rgba(239,68,68,0.12);color:#fecaca;border:1px solid rgba(239,68,68,0.45);padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">× 従来のコメントにする</button>')
           + '</div>'
@@ -16409,7 +16421,20 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
           + (it.next_focus ? '<div style="font-size:0.82rem;color:#fde68a;line-height:1.6;margin-top:0.3rem;">▶ 来週の重点: ' + _waE(it.next_focus) + '</div>' : '')
           + '</div>';
       }).join('');
-      out.innerHTML = head + (rows || '<div style="color:#71717a;font-size:0.8rem;">まだコメントがありません (日曜 16 時に作ります)。</div>');
+      return rows || '<div style="color:#71717a;font-size:0.8rem;">まだコメントがありません (日曜 ' + _waE(d.hour_jst) + ' 時に作ります)。</div>';
+    }
+    function _waSetButtons(d) {
+      var closed = !!(d && d.sent_done);
+      var live = d && d.mode !== 'review';
+      ['waApproveBtn', 'waUnapproveBtn'].forEach(function (id) { var b = document.getElementById(id); if (b) b.style.display = (closed || live) ? 'none' : ''; });
+      var p = document.getElementById('waPrepareBtn'); if (p) p.style.display = (closed || (d && d.mode === 'off')) ? 'none' : '';
+      var c = document.getElementById('waCollectBtn'); if (c) c.style.display = closed ? 'none' : '';
+    }
+    var _waBusy = false;
+    function _waLock(on) {
+      _waBusy = on;
+      var sec = document.getElementById('weeklyAiSection');
+      if (sec) Array.prototype.forEach.call(sec.querySelectorAll('button'), function (b) { b.disabled = on; b.style.opacity = on ? '0.5' : ''; });
     }
     async function waLoad() {
       if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') { _waMsg('<span style="color:#fca5a5;">ログインしてから開いてください</span>'); return; }
@@ -16426,19 +16451,38 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     }
     async function waAct(action, sid) {
       if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') return;
+      if (_waBusy) return;   // 二度押しで 2 回頼まない (サーバも 1 週 1 回に絞る)
       if (action === 'approve' && !confirm('今週の週次レポートを、新しい AI コメントで全員に送ります (× を付けた生徒は従来のコメント)。よろしいですか？')) return;
       if (action === 'prepare' && !confirm('今週の AI コメントを今すぐ頼みます (同じ週に頼み済みなら何もしません)。よろしいですか？')) return;
-      _waMsg('<span style="color:#94a3b8;">⏳ 送信中…</span>');
+      _waMsg('<span style="color:#94a3b8;">⏳ ' + (action === 'prepare' ? '頼んでいます (1〜2 分かかることがあります)…' : '送信中…') + '</span>');
+      _waLock(true);
       try {
         var body = { action: action };
         if (sid != null) body.student_id = sid;
         var res = await window.AdminAuth.fetch(WA_URL + '/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         var d = null; try { d = await res.json(); } catch (_) { d = null; }
-        if (!res.ok) { _waMsg('<span style="color:#fca5a5;">' + _waE((d && d.detail) || ('失敗しました (' + res.status + ')')) + '</span>'); return; }
+        if (!res.ok) {
+          _waMsg('<span style="color:' + (res.status === 409 ? '#fbbf24' : '#fca5a5') + ';">' + _waE((d && d.detail) || (res.status === 502 || res.status === 504 ? '時間がかかっています。少し待って「🔄 読み込む」を押してください' : '失敗しました (' + res.status + ')')) + '</span>');
+          return;
+        }
+        _waLock(false);
         await waLoad();
-        if (action === 'collect' && d && d.state === 'in_progress') _waMsg('<span style="color:#94a3b8;">まだ作成中です (数分〜で終わります)</span>');
-        if (action === 'prepare' && d && d.state === 'exists') _waMsg('<span style="color:#94a3b8;">今週はもう頼んであります</span>');
+        var st = d && d.state;
+        var note = {
+          in_progress: 'まだ作成中です (数分〜で終わります)',
+          sent_done: 'この週のレポートはもう送りました',
+          db_error: 'いまは頼めません。少し待ってもう一度押してください',
+          off: 'AI コメントは停止中です',
+          no_key: 'AI の設定がありません',
+          empty: '今週は対象の生徒がいません'
+        }[st];
+        if (action === 'prepare' && st === 'exists') {
+          var bs = d.batch_state;
+          note = (bs === 'canceled' || bs === 'collected') ? '今週の分はもうできています (作り直しはしません)' : '今週はもう頼んであります (できあがるまで数分〜)';
+        }
+        if (note && (action === 'prepare' || action === 'collect')) _waMsg('<span style="color:#94a3b8;">' + _waE(note) + '</span>');
       } catch (e) { _waMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+      finally { _waLock(false); }
     }
     window.waLoad = waLoad;
     window.waAct = waAct;

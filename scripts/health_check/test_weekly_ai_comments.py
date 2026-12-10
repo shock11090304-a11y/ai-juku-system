@@ -46,6 +46,10 @@ class FakeBatchAPI:
         self.status = "ended"
         self.results = {}     # sid -> ("ok"|"refusal"|"empty"|"broken"|"token"|"thinking"|"errored")
         self.canceled = []
+        self.ids = []         # 頼んだ順の生徒 (kv の batch.ids)。custom_id は r<番号>
+
+    def cid(self, sid):
+        return f"r{self.ids.index(sid)}" if sid in self.ids else f"r{999}"
 
     def __call__(self, req, timeout=None):
         url = req.full_url
@@ -61,7 +65,7 @@ class FakeBatchAPI:
             lines = []
             for sid, mode in self.results.items():
                 if mode == "errored":
-                    lines.append({"custom_id": f"s{sid}", "result": {"type": "errored", "error": {"type": "x"}}})
+                    lines.append({"custom_id": self.cid(sid), "result": {"type": "errored", "error": {"type": "x"}}})
                     continue
                 content = [{"type": "text", "text": json.dumps(GOOD, ensure_ascii=False)}]
                 stop = "end_turn"
@@ -78,7 +82,7 @@ class FakeBatchAPI:
                     bad = dict(GOOD)
                     bad["evaluation"] = "〔学校名〕に向けて順調です。"
                     content = [{"type": "text", "text": json.dumps(bad, ensure_ascii=False)}]
-                lines.append({"custom_id": f"s{sid}", "result": {"type": "succeeded", "message": {
+                lines.append({"custom_id": self.cid(sid), "result": {"type": "succeeded", "message": {
                     "model": "claude-opus-5-5", "stop_reason": stop, "content": content,
                     "usage": {"input_tokens": 1000, "output_tokens": 2000}}}})
             return self._resp("\n".join(json.dumps(x, ensure_ascii=False) for x in lines), raw=True)
@@ -133,12 +137,19 @@ def main():
     conn.commit(); conn.close()
 
     os.environ["WEEKLY_REPORT_AI_MODE"] = "review"
+    # 時計: その週の日曜 16:30 JST (平日にテストを回しても「もう送った週」にしない)
+    _wk = mod._weekly_ai_week_key()
+    _JST = datetime.timezone(datetime.timedelta(hours=9))
+    _sun1630 = datetime.datetime.strptime(_wk, "%Y-%m-%d").replace(hour=16, minute=30, tzinfo=_JST)
+    mod._weekly_ai_now = lambda: _sun1630
     print("[1] 頼む中身")
     r = mod._weekly_ai_prepare()
     check("submitted・2 件 (活動なし・合成監視は頼まない)", r.get("state") == "submitted" and r.get("n") == 2, r)
     reqs = fake.created[0]["requests"] if fake.created else []
-    ids = sorted(int(x["custom_id"][1:]) for x in reqs)
-    check("頼んだのは 2 人の在籍生だけ", ids == sorted([a, b]), ids)
+    fake.ids = list(mod._weekly_ai_kv_load(_wk, "batch").get("ids") or [])
+    check("頼んだのは 2 人の在籍生だけ", sorted(fake.ids) == sorted([a, b]), fake.ids)
+    check("★custom_id に生徒の ID を入れない (r<番号> だけ)",
+          [x["custom_id"] for x in reqs] == [f"r{i}" for i in range(len(reqs))], [x["custom_id"] for x in reqs])
     blob = json.dumps(fake.created, ensure_ascii=False)
     check("★名前を渡さない (花子・次郎・週次 が無い)", all(n not in blob for n in ("花子", "次郎", "週次")), blob[:300])
     p = reqs[0]["params"] if reqs else {}
@@ -146,10 +157,10 @@ def main():
           p.get("model") == "claude-opus-5-5" and p.get("output_config") == {"effort": "medium"}
           and "temperature" not in p and p.get("max_tokens") == 8000, p.keys())
     check("〔生徒〕さん と書くよう指示", "〔生徒〕さん" in (p.get("system") or ""), p.get("system"))
-    ua = [x for x in reqs if x["custom_id"] == f"s{a}"]
+    ua = [x for x in reqs if x["custom_id"] == fake.cid(a)]
     utext = ua[0]["params"]["messages"][0]["content"] if ua else ""
     check("弱点・ドリル (本数・正答率)・科目の材料を渡す", "関係詞" in utext and "ドリル: 1本 (正答率 80%)" in utext and "英" in utext, utext)
-    ub = [x for x in reqs if x["custom_id"] == f"s{b}"]
+    ub = [x for x in reqs if x["custom_id"] == fake.cid(b)]
     btext = ub[0]["params"]["messages"][0]["content"] if ub else ""
     check("ドリルが 0 本の生徒には「提出なし」と書かない", "ドリル" not in btext, btext)
     r2 = mod._weekly_ai_prepare()
@@ -245,7 +256,7 @@ def main():
     mod._weekly_ai_kv_save(week, "review", {})
     rr = client.post("/api/admin/weekly-ai-comments/action", json={"action": "approve"}, headers=H)
     check("コメントが無い週の承認は 409", rr.status_code == 409, rr.text)
-    mod._weekly_ai_kv_save(week, "batch", {"id": "msgbatch_test1", "state": "submitted", "n": 2})
+    mod._weekly_ai_kv_save(week, "batch", {"id": "msgbatch_test1", "state": "submitted", "n": 2, "ids": fake.ids})
     fake.results = {a: "ok", b: "ok"}
     mod._weekly_ai_collect()
     g = client.get("/api/admin/weekly-ai-comments", headers=H).json()
@@ -264,12 +275,54 @@ def main():
     rr = client.post("/api/admin/weekly-ai-comments/action", json={"action": "x"}, headers=H)
     check("知らない action は 400", rr.status_code == 400, rr.text)
 
+    print("\n[9] レビューの指摘 (2026-12-10)")
+    # 作り直したコメントは前の承認で送らない
+    client.post("/api/admin/weekly-ai-comments/action", json={"action": "approve"}, headers=H)
+    mod._weekly_ai_kv_save(week, "batch", {"id": "msgbatch_test1", "state": "submitted", "n": 2, "ids": fake.ids})
+    mod._weekly_ai_collect()
+    check("読み直したコメントは承認が外れる (読んでから承認し直す)", not mod._weekly_ai_kv_load(week, "review").get("approved_at"))
+    # 取り消した週: 終わった分の費用だけ記録し、コメントは使わない
+    conn = mod.db(); c = conn.cursor()
+    c.execute("SELECT COUNT(*) AS n FROM anthropic_usage_log WHERE kind = 'weekly_report_comment_batch'"); n0 = c.fetchone()["n"]; conn.close()
+    before = json.dumps(mod._weekly_ai_kv_load(week, "comments"), ensure_ascii=False)
+    mod._weekly_ai_kv_save(week, "batch", {"id": "msgbatch_test1", "state": "canceled", "n": 2, "ids": fake.ids})
+    fake.results = {a: "ok", b: "ok"}
+    cr = mod._weekly_ai_collect()
+    conn = mod.db(); c = conn.cursor()
+    c.execute("SELECT COUNT(*) AS n FROM anthropic_usage_log WHERE kind = 'weekly_report_comment_batch'"); n1 = c.fetchone()["n"]; conn.close()
+    check("取り消した週も終わった分の費用を記録する (コメントは変えない)", cr.get("billed") and n1 == n0 + 2
+          and json.dumps(mod._weekly_ai_kv_load(week, "comments"), ensure_ascii=False) == before, (cr, n0, n1))
+    check("取り消した週の費用は 2 回数えない", mod._weekly_ai_collect().get("already") is True)
+    # 頼む権利: 1 回だけ
+    conn = mod.db(); c = conn.cursor(); c.execute("DELETE FROM kv_settings WHERE key = ?", (f"weekly_ai:{week}:batch",)); conn.commit(); conn.close()
+    c1 = mod._weekly_ai_claim(week, False)
+    c2 = mod._weekly_ai_claim(week, False)
+    check("頼む権利は 1 つだけ (2 つのコンテナ・二度押しでも)", c1 is None and isinstance(c2, dict) and c2.get("state") == "submitting", (c1, c2))
+    # 19:00 を過ぎた週は作らない・承認しない
+    _sun1905 = _sun1630.replace(hour=19, minute=5)
+    mod._weekly_ai_now = lambda: _sun1905
+    n_created = len(fake.created)
+    pr = mod._weekly_ai_prepare(force=True)
+    check("送った後の週は頼まない (平日に押しても前の週のために作らない)", pr.get("state") == "sent_done" and len(fake.created) == n_created, pr)
+    rr = client.post("/api/admin/weekly-ai-comments/action", json={"action": "approve"}, headers=H)
+    g = client.get("/api/admin/weekly-ai-comments", headers=H).json()
+    check("送った後の週は承認できない (409)・画面に sent_done", rr.status_code == 409 and g.get("sent_done") is True, (rr.status_code, g.get("sent_done")))
+    check("読む: batch の ids (生徒の並び) は返さない", "ids" not in (g.get("batch") or {}))
+    mod._weekly_ai_now = lambda: _sun1630
+    # 演習 0 問 (学習記録だけ) の週は正答率を渡さない
+    sys_, u0 = mod._weekly_ai_prompt({"grade": "高校1年", "hours": 2.0, "problems_done": 0, "accuracy": 0}, {}, None)
+    check("演習 0 問の週は「正答率 0%」を渡さない", "正答率 0%" not in u0 and "アプリでの演習はなし" in u0, u0)
+    check("家庭への依頼文とアプリの機能を勧めない指示", "ご家庭への依頼文" in sys_ and "勧めない" in sys_, sys_)
+    check("上限を超えたら最後の「。」で切る",
+          mod._weekly_ai_parse(json.dumps({"growth_points": ["あ" * 150 + "。" + "い" * 100, "う。"], "evaluation": "え。"}, ensure_ascii=False))["gp"][0].endswith("。"))
+
     print("\n[8] CEO の画面")
     html = open(os.path.join(REPO, "ceo.html"), encoding="utf-8").read()
     check("ハブのボタンとセクション", 'data-hub-target="weeklyAiSection"' in html and 'id="weeklyAiSection"' in html)
     check("関数を window に公開 (inline onclick から呼べる)", "window.waLoad = waLoad;" in html and "window.waAct = waAct;" in html)
     check("名前などは escape して出す", "_waE(it.name" in html and "_waE(it.evaluation)" in html)
     check("承認の前に確認ダイアログ", "confirm('今週の週次レポートを、新しい AI コメントで全員に送ります" in html)
+    check("二度押しを止める (_waBusy)・送った週はボタンを隠す (sent_done)", "if (_waBusy) return;" in html and "d.sent_done" in html)
 
     print()
     if FAILURES:

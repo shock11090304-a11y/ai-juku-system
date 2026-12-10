@@ -105,7 +105,21 @@ def main():
     check("スイッチ OFF: 従来どおり Sonnet 4.6 に temperature つきで送る",
           fake.sent and fake.sent[0]["model"] == "claude-sonnet-4-6" and fake.sent[0].get("temperature") == 0.3
           and fake.sent[0]["max_tokens"] == 800 and "output_config" not in fake.sent[0], fake.sent[:1])
+    fake.sent.clear()
+    mod._call_anthropic_safe({"model": "claude-sonnet-5-5", "max_tokens": 800,
+                              "messages": [{"role": "user", "content": "x"}]}, kind="t")
+    check("スイッチ OFF: コードに直接書いた 5.5 も旧世代 (Sonnet 4.6) に戻す",
+          fake.sent and fake.sent[0]["model"] == "claude-sonnet-4-6" and "output_config" not in fake.sent[0], fake.sent[:1])
+    check("スイッチ OFF: Opus 5.5 → 4.7・Haiku 5.5 → 4.5", mod._claude_modern_model("claude-opus-5-5") == "claude-opus-4-7"
+          and mod._claude_modern_model("claude-haiku-5-5") == "claude-haiku-4-5-20251001")
     os.environ.pop("CLAUDE_MODERN_MODELS", None)
+
+    print("\n[1b] 使ってよいモデルだけ (Fable などは Sonnet に替える)")
+    for bad in ("claude-fable-5-2", "claude-mythos-1", "claude-max-plan", "gpt-4o"):
+        fake.sent.clear()
+        mod._call_anthropic_safe({"model": bad, "max_tokens": 800, "messages": [{"role": "user", "content": "x"}]}, kind="t")
+        check(f"{bad} → Sonnet 5.5 で送る", fake.sent and fake.sent[0]["model"] == "claude-sonnet-5-5",
+              [x.get("model") for x in fake.sent])
 
     print("\n[2] 新世代に送る body")
     fake.sent.clear()

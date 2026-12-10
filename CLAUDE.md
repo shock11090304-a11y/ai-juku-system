@@ -914,17 +914,25 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
   `_modern_claude_body` が外して `output_config.effort` を付ける (kind ごとの既定は `_CLAUDE_EFFORT_BY_KIND`・無ければ env `CLAUDE_DEFAULT_EFFORT`=medium)。
   思考ブロックは `_strip_claude_thinking` が外す (呼び出し側は `content[0]["text"]` を読む)。拒否 (refusal)・本文なしは次の段へ降格。
   前置きのある呼び出しは 4.x のまま。JSON が崩れたら `_claude_json_repair` (Haiku 5.5) で 1 回だけ直す。
-  戻すのは env `CLAUDE_MODERN_MODELS=0` → 再起動。★新しい呼び出しに temperature を書いても 5.5 には送られない (消える) ことに注意。
+  戻すのは env `CLAUDE_MODERN_MODELS=0` (呼ぶたびに読む・コードに直接書いた 5.5 の名前も 4.x に戻す。週次の Batch は下の `WEEKLY_REPORT_AI_MODE=off`)。
+  ★新しい呼び出しに temperature を書いても 5.5 には送られない (消える) ことに注意。
+  使ってよい Claude は Opus / Sonnet / Haiku だけ (`_call_anthropic_safe` の入口。画面が claude-fable-* など知らない名前を送ってきたら Sonnet に替える)。
   `_deadline_s` (降格込みの壁時計) と `_no_provider_fallback` (Gemini/OpenAI に落とさない) は内部の鍵。テスト `test_claude_modern_models.py`。
 - **案2 学習計画まわりを Claude 優先**: ギャップ分析・弱点プリント・カリキュラム生成・`/api/ai/call` の gemini-* 指定・塾長の下書き・SNS 投稿は
-  Sonnet 5.5 が先・駄目なら Gemini (env `AI_PLANNING_CLAUDE_FIRST=0` で従来の Gemini 先・呼ぶたびに読む)。待ち時間の枠は下の節と同じ。
+  Sonnet 5.5 が先・駄目なら Gemini (env `AI_PLANNING_CLAUDE_FIRST=0` で従来の Gemini 先・呼ぶたびに読む)。待ち時間の枠は下の節と同じ
+  (JSON の直しは Claude の枠の残りでだけ = Claude の枠 + Gemini の枠を超えない)。`/api/ai/call` の gemini-* → Claude は Vercel の 120 秒の中継を通るので 100 秒で打ち切る。
   テスト `test_gap_analyze_fallback.py` の [14] (既存の [1]〜[11] は env 0 で従来の順を見る)。
 - **案3 週次レポートの AI コメント**: 日曜 16:00 JST (`WEEKLY_AI_COMMENT_HOUR_JST`) に Opus 5.5 + Batch API (半額) で全員分を頼み、2 分ごとに結果を読む・
   18:45 までに返らなければ取り消し → 従来の Haiku のコメント。**名前は AI に渡さない** (〔生徒〕さん と書かせ、送る直前に `_weekly_ai_fill_name`)。
   材料に宿題・ドリル (本数と正答率)・弱点の上位 3 つ。`WEEKLY_REPORT_AI_MODE`: `review` (既定・確認モード = CEO「📨 週次AIコメント」で承認した週だけ使う・
   返ってきたら塾長にメール) / `live` (承認なし) / `off`。生徒ごとの「× 従来のコメントにする」もある。置き場所は kv_settings の
   `weekly_ai:<週の日曜>:batch|comments|review` (生徒の表を足していない = 削除・統合の 5 つの一覧は不要・8 週で消す)。
-  費用は `anthropic_usage_log` に Batch の半額で記録 (`_record_anthropic_usage(price_factor=0.5)`)。テスト `test_weekly_ai_comments.py`。
+  費用は `anthropic_usage_log` に Batch の半額で記録 (`_record_anthropic_usage(price_factor=0.5)`・18:45 に取り消した週も終わった分は記録)。
+  ★Batch の custom_id は `r<番号>` (生徒の ID を Anthropic に渡さない・番号 → 生徒は kv の batch 行の `ids`)。
+  ★頼むのは 1 週 1 回 (`_weekly_ai_claim` = kv の INSERT … ON CONFLICT DO NOTHING。2 つのコンテナ・二度押しでも 1 つ)。DB に聞けないときは頼まない。
+  ★その週の 19:00 (JST) を過ぎたら承認・作り直しは 409 (平日に CEO を開くと前の日曜の控えを「送信済み」で見せる)。作り直したコメントは前の承認を外す。
+  `WEEKLY_REPORT_AI_MODE` は起きるたびに読む (off ↔ review の切り替えに再起動は要らない)。時刻は `_weekly_ai_now` (テストが差し替える)。
+  生徒本人も同じ本文を読むので、プロンプトでご家庭への依頼文・アプリの機能の勧誘を書かせない。
 
 ## 🤖 学習管理の AI (ai-generate・gap-analyze・弱点プリント) は Gemini → Sonnet に降格 (2026-10-19 塾長「ギャップ分析を直して」「弱点プリントも直して」)
 - マイページの「AI ギャップ分析」(`POST /api/curricula/{id}/gap-analyze`・ボタンと模試保存後の自動) は本番で 10-12〜10-18 に
