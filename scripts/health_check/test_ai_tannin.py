@@ -252,6 +252,15 @@ def main():
         mod._ai_tannin_jst_now, mod._ai_tannin_send_ok = real_now, stub_ok
     check("夜 (23 時) は届けない", rn.get("advice") == "skipped:night" and msgs(night) == 0, rn)
 
+    jd = mod._ai_tannin_jst_day
+    check("AI に渡す日付は日本時間 (朝 5:30 JST の配信 = UTC 前日 20:30 を当日にする)",
+          jd("2026-12-09 20:30:00.214085") == "2026-12-10" and jd("2026-12-09T14:59:59") == "2026-12-09"
+          and jd("2026-12-09 15:00:00") == "2026-12-10" and jd("2026-12-09") == "2026-12-09" and jd(None) is None
+          and jd(mod.datetime(2026, 11, 27, 21, 0)) == "2026-11-28", [jd("2026-12-09 20:30:00.214085")])
+    src = open(os.path.join(REPO, "server", "main.py"), encoding="utf-8").read()
+    _seg = src[src.index("def _ai_tannin_state"):src.index("def _ai_tannin_inventory")]
+    check("状態の日付を UTC のまま切らない", "at[:10]" not in _seg and ')[:10] if x and x["m"]' not in _seg)
+
     print("[6] 画面")
     html = open(os.path.join(REPO, "ceo.html"), encoding="utf-8").read()
     check("ハブのボタン・セクション・関数の公開", 'data-hub-target="aiTanninSection"' in html and 'id="aiTanninSection"' in html

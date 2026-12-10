@@ -9898,6 +9898,21 @@ def _ai_tannin_today_utc_bounds():
     return start.strftime("%Y-%m-%d %H:%M:%S"), (start + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _ai_tannin_jst_day(ts) -> Optional[str]:
+    """naive UTC の時刻 (文字列 / datetime) → 日本時間の日付 'YYYY-MM-DD'。読めなければ先頭 10 文字。
+    ★AI に渡す日付は必ずこれを通す (朝 5:30〜6:00 JST の配信は UTC では前の日 = 「12/9 に届いた」と 1 日ずれて書いていた)。"""
+    if not ts:
+        return None
+    s = str(ts)[:19].replace("T", " ")
+    try:
+        d = datetime.strptime(s, "%Y-%m-%d %H:%M:%S") if len(s) >= 19 else datetime.strptime(s[:10], "%Y-%m-%d")
+    except ValueError:
+        return s[:10] or None
+    if len(s) < 19:
+        return s[:10]
+    return (d.replace(tzinfo=timezone.utc) + timedelta(hours=9)).strftime("%Y-%m-%d")
+
+
 def _ai_tannin_state(sid: int) -> dict:
     """配る・送る決まりに使う数 (読むだけ)。Mac の予約タスクが配った分も同じ印 (created_by=ai_tannin・件名) で数える。"""
     now = datetime.now(timezone.utc).replace(tzinfo=None)
@@ -9947,7 +9962,7 @@ def _ai_tannin_state(sid: int) -> dict:
             if len(st["recent_drills"]) < 8 and at >= (now - timedelta(days=21)).strftime("%Y-%m-%d %H:%M:%S"):
                 st["recent_drills"].append({
                     "subject": _weekly_subject_label(x["subject"]), "unit": str(x["unit"] or "")[:40],
-                    "by_tannin": tannin, "assigned": at[:10], "done": done,
+                    "by_tannin": tannin, "assigned": _ai_tannin_jst_day(at), "done": done,
                     "score": (f"{int(x['score_correct'] or 0)}/{int(x['score_total'] or 0)}" if done and x["score_total"] else None)})
         c.execute("SELECT body, created_at FROM messages WHERE recipient_type = 'student' AND recipient_id = ? AND sender_type = 'admin' "
                   "AND subject = ? ORDER BY id DESC LIMIT 3", (int(sid), _AI_TANNIN_ADVICE_SUBJECT))
@@ -9955,10 +9970,10 @@ def _ai_tannin_state(sid: int) -> dict:
             at = str(x["created_at"] or "")[:19].replace("T", " ")
             if at >= t0:
                 st["advice_today"] += 1
-            st["recent_advice"].append({"at": at[:10], "body": str(x["body"] or "")[:300]})
+            st["recent_advice"].append({"at": _ai_tannin_jst_day(at), "body": str(x["body"] or "")[:300]})
         c.execute("SELECT MAX(created_at) AS m FROM question_attempts WHERE student_id = ?", (int(sid),))
         x = c.fetchone()
-        st["last_activity"] = str(x["m"])[:10] if x and x["m"] else None
+        st["last_activity"] = _ai_tannin_jst_day(x["m"]) if x and x["m"] else None
     except Exception as e:
         conn.rollback()
         log.warning(f"[AiTannin] state sid={sid} failed: {type(e).__name__}")
@@ -10082,7 +10097,8 @@ def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: boo
         "★材料に無い数字や事実を作らない。ドリルや宿題の ID・番号は書かない (単元名と届いた日で呼ぶ)。生徒の名前は知らされていないので書かない (呼びかけは「〜さん」も使わない)。"
         "★言う意味が無いとき (新しい動きが無い・前回と同じことを言うだけになる) は送らない。"
     )
-    L = [f"組: {group} (A・B = 問題とアドバイス / C = アドバイスだけ)",
+    L = [f"今日: {_ai_tannin_jst_now().date().isoformat()} (日付はすべて日本時間)",
+         f"組: {group} (A・B = 問題とアドバイス / C = アドバイスだけ)",
          f"学年: {m.get('grade') or '—'} / 目標: {m.get('goal') or '未入力'} / 本番まで: {days_remaining if days_remaining is not None else '—'} 日",
          f"最後に演習した日: {st.get('last_activity') or '記録なし'}"]
     for e in (m.get("mocks") or [])[:2]:
