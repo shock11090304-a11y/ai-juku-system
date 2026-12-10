@@ -524,6 +524,7 @@
           <div class="tb-buttons">
             <button type="button" class="tb-btn hub-btn" data-hub-target="classBriefSection" data-hub-label="🗓 今日の授業ブリーフ (未提出・前回の授業から出した人・誤答の多い3問)" title="授業の前に 1 分: クラスごとの未提出・前回の授業から出した人・誤答の多い 3 問 (📺 で問題だけを画面共有)"><span class="tb-icon">🗓</span><span class="tb-label">今日の授業</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weeklyAiSection" data-hub-label="📨 週次レポートの AI コメント (確認)" title="日曜 16 時に Opus 5.5 が作る保護者向けコメントを読んで、19 時の送信の前に承認します"><span class="tb-icon">📨</span><span class="tb-label">週次AIコメント</span></button>
+            <button type="button" class="tb-btn hub-btn" data-hub-target="weeklyPlanSection" data-hub-label="🗓 今週の学習の進め方 (AI・確認)" title="日曜 20 時に Opus 5.5 が作る生徒ごとの「今週の学習の進め方」を読んで、承認するとアプリのメッセージで配ります"><span class="tb-icon">🗓</span><span class="tb-label">学習の進め方</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="rosterSection" data-hub-label="📋 生徒ロスター (課金状況)"><span class="tb-icon">📋</span><span class="tb-label">生徒ロスター</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weaknessHeatmapSection" data-hub-label="🎯 全生徒弱点ヒートマップ"><span class="tb-icon">🎯</span><span class="tb-label">弱点ヒートマップ</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="homeworkStatusSection" data-hub-label="📚 宿題 実施状況"><span class="tb-icon">📚</span><span class="tb-label">宿題状況</span></button>
@@ -621,6 +622,22 @@
         気になるコメントは「× 従来のコメントにする」でその生徒だけ外せます。数値は 16 時時点なので、送る時刻までに少し増えることがあります。
       </div>
       <div id="waResult"><div style="color:#71717a;font-size:0.8rem;">「🔄 読み込む」を押してください。</div></div>
+    </section>
+
+    <section id="weeklyPlanSection" style="margin: 1.5rem 0; padding: 1.2rem; background: rgba(56,189,248,0.06); border: 1px solid rgba(56,189,248,0.32); border-radius: 14px;">
+      <h2 style="font-size:1.15rem;color:#7dd3fc;margin:0 0 0.6rem;">🗓 今週の学習の進め方 (AI) <span style="font-size:0.72rem;color:#94a3b8;font-weight:400;">(日曜 20 時に作成 → 承認するとアプリのメッセージで配る)</span></h2>
+      <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.8rem;">
+        <button type="button" onclick="wpLoad()" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🔄 読み込む</button>
+        <button id="wpSendBtn" type="button" onclick="wpAct('approve_send')" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.35rem 0.85rem;border-radius:8px;font-size:0.8rem;font-weight:800;cursor:pointer;">✅ 承認して配る</button>
+        <button id="wpCollectBtn" type="button" onclick="wpAct('collect')" title="日曜 20 時に頼んだ結果を今すぐ読みます (自動でも 2 分ごとに読みます)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">📥 結果を読む</button>
+        <button id="wpPrepareBtn" type="button" onclick="wpAct('prepare')" title="日曜 20 時を待たずに今すぐ頼みます (同じ週に頼み済みなら何もしません)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🛠 今すぐ作る</button>
+        <span id="wpMsg" style="font-size:0.76rem;"></span>
+      </div>
+      <div style="font-size:0.74rem;color:#a1a1aa;line-height:1.65;margin-bottom:0.55rem;">
+        直近 2 週に演習・ドリル・宿題がある生徒ごとに、Opus 5.5 が「いまある宿題・ドリル・苦手な単元を、どの順で・1 日何分」でまとめます (新しい宿題は足しません・名前は AI に渡していません)。
+        <b style="color:#fcd34d;">確認モード</b>の間は、<b>「承認して配る」を押した週だけ</b>アプリのメッセージで届きます (押さなければ配りません)。気になる生徒は「× この生徒には配らない」で外せます。
+      </div>
+      <div id="wpResult"><div style="color:#71717a;font-size:0.8rem;">「🔄 読み込む」を押してください。</div></div>
     </section>
 
     <!-- 🎯 全生徒弱点ヒートマップ (2026-05-13 Task 3) - 教材作成優先度の意思決定支援 -->
@@ -16489,6 +16506,96 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     try {
       var _waHub = document.querySelector('#ceoHubMenu [data-hub-target="weeklyAiSection"]');
       if (_waHub) _waHub.addEventListener('click', function () { waLoad(); });
+    } catch (_) {}
+  })();
+  </script>
+  <script>
+  (function () {
+    // 🗓 今週の学習の進め方 (案6・2026-12-10)。読む・承認して配る・生徒ごとに外す。名前・本文は escape してから出す。
+    var WP_URL = '/api/admin/weekly-plans';
+    function _wpE(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+    function _wpMsg(html) { var m = document.getElementById('wpMsg'); if (m) m.innerHTML = html || ''; }
+    function _wpRender(d) {
+      var out = document.getElementById('wpResult');
+      if (!out) return;
+      var modeJa = { review: '確認モード (承認した週だけ配る)', live: '本番 (月曜 7:00 に自動で配る)', off: '停止中' }[d.mode] || d.mode;
+      var b = d.batch || {};
+      var stJa = { submitting: '頼んでいるところ', submitted: '作成中', collected: 'できあがり', canceled: '時間切れで取り消し (今週は配りません)', failed: '頼めませんでした', empty: '対象の生徒なし' }[b.state] || 'まだ頼んでいません';
+      var dv = d.delivered || {};
+      var sent = dv.state === 'collected';
+      var btn = document.getElementById('wpSendBtn'); if (btn) btn.style.display = (sent || d.mode === 'off' || !(d.items || []).length) ? 'none' : '';
+      var head = '<div style="font-size:0.82rem;color:#e5e7eb;margin-bottom:0.6rem;line-height:1.7;">'
+        + '週: <b>' + _wpE(d.week) + '</b> (日曜) ・ モード: <b>' + _wpE(modeJa) + '</b><br>'
+        + '状態: <b>' + _wpE(stJa) + '</b>' + (b.n ? ' ・ 頼んだ ' + _wpE(b.n) + ' 件' : '') + (b.state === 'collected' ? ' ・ できた ' + _wpE(b.ok || 0) + ' 件' + (b.cost_usd != null ? ' ・ 費用 約 $' + _wpE(b.cost_usd) : '') : '')
+        + '<br>' + (sent ? '<span style="color:#86efac;font-weight:800;">✅ 配りました (' + _wpE(dv.n || 0) + ' 人)</span>' : '<span style="color:#fcd34d;font-weight:800;">⏳ まだ配っていません</span>')
+        + '</div>';
+      var rows = (d.items || []).map(function (it) {
+        return '<div style="border:1px solid ' + (it.rejected ? '#7f1d1d' : '#334155') + ';border-radius:10px;padding:0.7rem 0.85rem;margin-bottom:0.55rem;background:' + (it.rejected ? 'rgba(127,29,29,0.12)' : 'rgba(15,23,42,0.5)') + ';">'
+          + '<div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">'
+          + '<div style="font-weight:800;color:#bae6fd;">' + _wpE(it.name || ('#' + it.student_id)) + ' <span style="color:#94a3b8;font-weight:400;font-size:0.76rem;">' + _wpE(it.grade) + '</span></div>'
+          + (sent ? '' : (it.rejected
+              ? '<button type="button" onclick="wpAct(\'unreject\',' + Number(it.student_id) + ')" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">↩️ 配る側に戻す</button>'
+              : '<button type="button" onclick="wpAct(\'reject\',' + Number(it.student_id) + ')" style="background:rgba(239,68,68,0.12);color:#fecaca;border:1px solid rgba(239,68,68,0.45);padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">× この生徒には配らない</button>'))
+          + '</div>'
+          + '<div style="font-size:0.8rem;color:#e5e7eb;line-height:1.6;white-space:pre-wrap;margin-top:0.4rem;">' + _wpE(it.body) + '</div>'
+          + '</div>';
+      }).join('');
+      out.innerHTML = head + (rows || '<div style="color:#71717a;font-size:0.8rem;">まだありません (日曜 ' + _wpE(d.hour_jst) + ' 時に作ります)。</div>');
+    }
+    async function wpLoad() {
+      if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') { _wpMsg('<span style="color:#fca5a5;">ログインしてから開いてください</span>'); return; }
+      _wpMsg('<span style="color:#94a3b8;">⏳ 読み込み中…</span>');
+      try {
+        var res = await window.AdminAuth.fetch(WP_URL);
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok || !d || !d.version) {
+          _wpMsg('<span style="color:#fbbf24;">' + (res.status === 404 || res.status === 405 || (d && !d.version) ? 'サーバの反映待ちです' : _wpE((d && d.detail) || ('読み込めませんでした (' + res.status + ')'))) + '</span>');
+          return;
+        }
+        _wpRender(d); _wpMsg('');
+      } catch (e) { _wpMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+    }
+    var _wpBusy = false;
+    function _wpLock(on) {
+      _wpBusy = on;
+      var sec = document.getElementById('weeklyPlanSection');
+      if (sec) Array.prototype.forEach.call(sec.querySelectorAll('button'), function (b) { b.disabled = on; b.style.opacity = on ? '0.5' : ''; });
+    }
+    async function wpAct(action, sid) {
+      if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') return;
+      if (_wpBusy) return;   // 二度押しで 2 回配らない (サーバも 1 週 1 回に絞る)
+      if (action === 'approve_send' && !confirm('今週の学習の進め方を、× を付けていない生徒全員にアプリのメッセージで配ります (取り消せません)。よろしいですか？')) return;
+      if (action === 'prepare' && !confirm('今週の学習の進め方を今すぐ頼みます (同じ週に頼み済みなら何もしません)。よろしいですか？')) return;
+      _wpMsg('<span style="color:#94a3b8;">⏳ ' + (action === 'prepare' ? '頼んでいます (1〜2 分かかることがあります)…' : '送信中…') + '</span>');
+      _wpLock(true);
+      try {
+        var body = { action: action };
+        if (sid != null) body.student_id = sid;
+        var res = await window.AdminAuth.fetch(WP_URL + '/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok) {
+          _wpMsg('<span style="color:' + (res.status === 409 ? '#fbbf24' : '#fca5a5') + ';">' + _wpE((d && d.detail) || (res.status === 502 || res.status === 504 ? '時間がかかっています。少し待って「🔄 読み込む」を押してください' : '失敗しました (' + res.status + ')')) + '</span>');
+          return;
+        }
+        _wpLock(false);
+        await wpLoad();
+        var st = d && d.state;
+        var note = { in_progress: 'まだ作成中です (数分〜で終わります)', db_error: 'いまは頼めません。少し待ってもう一度押してください', empty: '今週は対象の生徒がいません', no_key: 'AI の設定がありません' }[st];
+        if (action === 'prepare' && st === 'exists') note = (d.batch_state === 'collected' || d.batch_state === 'canceled') ? '今週の分はもうできています (作り直しはしません)' : '今週はもう頼んであります (できあがるまで数分〜)';
+        if (action === 'approve_send' && st === 'sent') note = '配りました: ' + (d.sent || 0) + ' 人' + (d.skipped ? ' (配らなかった ' + d.skipped + ' 人)' : '');
+        if (note) _wpMsg('<span style="color:#94a3b8;">' + _wpE(note) + '</span>');
+      } catch (e) { _wpMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+      finally { _wpLock(false); }
+    }
+    window.wpLoad = wpLoad;
+    window.wpAct = wpAct;
+    try {
+      var _wpHub = document.querySelector('#ceoHubMenu [data-hub-target="weeklyPlanSection"]');
+      if (_wpHub) _wpHub.addEventListener('click', function () { wpLoad(); });
     } catch (_) {}
   })();
   </script>

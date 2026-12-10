@@ -940,6 +940,12 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
   (月の回数・ライトの回数は 1 回分・見直しが失敗/時間切れなら 1 回目)。点数は「AI の目安の点」と書かせ、本人の名前は「（名前）」に伏せる
   (`_essay_mask_name`)。1 回目 150 秒・合計 270 秒まで (画面は Railway に直接送る)。1 枚 約 $0.2。env `ESSAY_GRADE_TWO_PASS=0` で従来の 1 回。
   english-exam の採点 (Opus 4.7 → 案1 で 5.5)・模試の 5 視点採点 (multiview) は別のまま。テスト `test_essay_two_pass.py`。
+- **案6 今週の学習の進め方**: 日曜 `WEEKLY_PLAN_HOUR_JST` (既定 20:00) に、直近 14 日に演習・ドリル・未提出の宿題がある在籍生の分を
+  Opus 5.5 + Batch で頼む (月曜 6:30 までに返らなければ取り消し)。材料は弱点 (正答率 80% 未満)・直近 2 週のドリル・未提出の宿題。
+  ★宿題を足さない (「順番と 1 日何分」だけ・合計 40 分まで)・単元はサーバが渡した名前だけ (AI が作った単元は `_weekly_plan_parse` が捨てる)・
+  名前と生徒 ID を AI に渡さない (custom_id は r<番号>)・メッセージにも名前を入れない。配るのはアプリ内メッセージ (messages・sender_type='admin')。
+  `WEEKLY_PLAN_AI_MODE`: `review` (既定・CEO「🗓 学習の進め方」で「承認して配る」を押した週だけ・1 週 1 回 = kv の deliver 行) / `live` (月曜 7:00 に自動) / `off`。
+  kv は `weekly_plan:<週の日曜>:batch|plans|review|deliver` (8 週で消す)。費用は `weekly_plan_batch` (半額)。テスト `test_weekly_plan.py`。
 
 ## 🤖 学習管理の AI (ai-generate・gap-analyze・弱点プリント) は Gemini → Sonnet に降格 (2026-10-19 塾長「ギャップ分析を直して」「弱点プリントも直して」)
 - マイページの「AI ギャップ分析」(`POST /api/curricula/{id}/gap-analyze`・ボタンと模試保存後の自動) は本番で 10-12〜10-18 に
