@@ -6,7 +6,7 @@
   [2] app.js: _ajLooksMath (JS エンジンで実際に動かす) — 数式・数学の用語は true、英語・進路相談・「二次試験」・「単語数100」は false
   [3] app.js: 文字の質問は _ajLooksMath のときだけ Opus を渡す・写真/PDF は kind 'vision'・答えの最後に「途中の式を自分でも確かめよう」
   [4] サーバ (/api/ai/call を実際に呼ぶ・Anthropic は偽物): 写真 (Opus 4.7 + thinking 2000) → claude-opus-5-5・effort medium・
-      temperature なし / 数学の会話も同じ / ふつうの会話 (Sonnet・thinking なし) → claude-sonnet-5-5・effort low /
+      temperature なし / 数学の会話も同じ / ふつうの会話 (Sonnet・thinking なし) → 基本 Opus で claude-opus-5-5・effort low (CLAUDE_DEFAULT_OPUS=0 で Sonnet・ライトは Sonnet) /
       ライトの生徒の写真 → Opus を使わない
 実行: python3 scripts/health_check/test_tutor_opus_routing.py   # exit 0 = PASS
 """
@@ -141,8 +141,15 @@ def main():
     check("数学の会話: claude-opus-5-5・effort medium", r.status_code == 200 and b.get("model") == "claude-opus-5-5"
           and (b.get("output_config") or {}).get("effort") == "medium", b)
     r, b = call(HF, kind="chat", model="claude-sonnet-4-6", thinking=False)
-    check("ふつうの会話: claude-sonnet-5-5・effort low", r.status_code == 200 and b.get("model") == "claude-sonnet-5-5"
-          and (b.get("output_config") or {}).get("effort") == "low", b)
+    check("ふつうの会話: 基本 Opus (2026-12-10 塾長「基本Opusにする」) = claude-opus-5-5・effort low",
+          r.status_code == 200 and b.get("model") == "claude-opus-5-5" and (b.get("output_config") or {}).get("effort") == "low", b)
+    os.environ["CLAUDE_DEFAULT_OPUS"] = "0"
+    r, b = call(HF, kind="chat", model="claude-sonnet-4-6", thinking=False)
+    check("CLAUDE_DEFAULT_OPUS=0 → ふつうの会話は claude-sonnet-5-5 に戻る", r.status_code == 200 and b.get("model") == "claude-sonnet-5-5", b)
+    os.environ.pop("CLAUDE_DEFAULT_OPUS", None)
+    r, b = call(HL, kind="chat", model="claude-sonnet-4-6", thinking=False)
+    check("ライトの生徒のふつうの会話は Sonnet のまま (基本 Opus にしない)", r.status_code == 200 and b.get("model") == "claude-sonnet-5-5",
+          (r.status_code, b.get("model"), r.text[:200]))
     r, b = call(HL, kind="vision", model="claude-opus-4-7", thinking=True, thinking_budget=2000, messages=img)
     check("ライトの生徒の写真は Opus を使わない", r.status_code == 200 and b.get("model") and not b["model"].startswith("claude-opus"),
           (r.status_code, b.get("model"), r.text[:200]))

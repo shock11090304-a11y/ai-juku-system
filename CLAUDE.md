@@ -946,6 +946,15 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
   名前と生徒 ID を AI に渡さない (custom_id は r<番号>)・メッセージにも名前を入れない。配るのはアプリ内メッセージ (messages・sender_type='admin')。
   `WEEKLY_PLAN_AI_MODE`: `review` (既定・CEO「🗓 学習の進め方」で「承認して配る」を押した週だけ・1 週 1 回 = kv の deliver 行) / `live` (月曜 7:00 に自動) / `off`。
   kv は `weekly_plan:<週の日曜>:batch|plans|review|deliver` (8 週で消す)。費用は `weekly_plan_batch` (半額)。テスト `test_weekly_plan.py`。
+- **基本 Opus (2026-12-10 塾長「1 基本Opusにする」)**: `_call_anthropic_safe` に Sonnet (4.6 / 5.5) を頼んだ呼び出しは Opus 5.5 で答える
+  (`_claude_prefer_opus`・チューターのふつうの会話・案2 の計画まわり・下書き・SNS など全部)。降格は Opus 5.5 → Sonnet 5.5 → Sonnet 4.6 → Haiku 5.5 → Gemini → GPT のまま。
+  替えない: Haiku (JSON の直し)・AI学習アプリ (ライト) の生徒 (student_id で判定 + 入口の middleware がライトのトークンを見たら ContextVar
+  `_REQ_CALLER_LIGHT` に覚える = 生徒の ID を渡さない経路も Sonnet)。時間の枠 (`_deadline_s`) がある呼び出しでは、替えた Opus は枠の 65% まで
+  (遅いときに Sonnet 5.5 の出番を残す。合計の待ち時間の上限は変わらない)。★戻すのは env `CLAUDE_DEFAULT_OPUS=0` (呼ぶたびに読む)。テスト `test_claude_default_opus.py`。
+  ほかに替えないもの: ログインなしの /api/ 要求 (`_REQ_CALLER_ANON`・公開の AI ルート = 誰が叩いたか分からない。X-Cron-Secret の定期処理は Opus)・
+  ライトの生徒へのなりすまし・最後が assistant の書き出し指定 (旧世代だけ)・内部キー `_keep_model` (添削の見直し = 1 回目と同じモデル)。
+  週次の Batch (案3・案6) もライトの生徒は Sonnet 5.5 (`_weekly_batch_model`)。Vercel の中継 (120 秒) を通る /api/ai/call の
+  計画まわり・模試の成績表の読み取りは Claude 85 秒 + Gemini 30 秒まで。写真の 3AI 解答・5 視点採点の Claude は 85 秒で切る (呼び出し側が 90 秒で待つのをやめるため)。
 
 ## 🤖 学習管理の AI (ai-generate・gap-analyze・弱点プリント) は Gemini → Sonnet に降格 (2026-10-19 塾長「ギャップ分析を直して」「弱点プリントも直して」)
 - マイページの「AI ギャップ分析」(`POST /api/curricula/{id}/gap-analyze`・ボタンと模試保存後の自動) は本番で 10-12〜10-18 に

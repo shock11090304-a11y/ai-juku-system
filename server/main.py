@@ -3632,6 +3632,20 @@ if LIGHT_AI_MODEL.startswith("claude-opus"):
     LIGHT_AI_MODEL = "claude-sonnet-4-6"
 
 
+import contextvars as _contextvars
+# 🆕 [2026-12-10 塾長「基本Opusにする」] この要求を出したのが AI学習アプリ (ライト) の生徒か。入口の middleware が
+#   トークンを読んだときに決める (生徒の ID を _call_anthropic_safe に渡していない AI の経路でもライトに Opus を使わせない)。
+_REQ_CALLER_LIGHT = _contextvars.ContextVar("_REQ_CALLER_LIGHT", default=False)
+# 🆕 同じ日: ログインなし (トークンも X-Cron-Secret も無い) の /api/ 要求か。公開の AI ルート (例: /api/exam-questions/recommend) は
+#   誰が叩いたか分からないので Opus にしない (ライトの生徒も・IP の回数制限しか無い第三者も Sonnet)。サーバの定期処理は要求の外 = 既定 False。
+_REQ_CALLER_ANON = _contextvars.ContextVar("_REQ_CALLER_ANON", default=False)
+
+
+def _claude_default_opus_enabled() -> bool:
+    """CLAUDE_DEFAULT_OPUS (既定 1): Sonnet 5.5 を頼んだ呼び出しを Opus 5.5 で答える。0 / off で Sonnet に戻す (呼ぶたびに読む)。"""
+    return os.getenv("CLAUDE_DEFAULT_OPUS", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def _light_model_for(student_id, model):
     """light の生徒なら Opus を LIGHT_AI_MODEL に置き換えたモデル名を返す。それ以外はそのまま。
     判定に失敗したらそのまま (既存の生徒を巻き込まない)。"""
@@ -3980,14 +3994,23 @@ async def _ai_disabled_route_gate(request: Request, call_next):
     _p = ""
     try:
         _p = request.url.path
+        if _p.startswith("/api/") and not (request.headers.get("authorization") or "").startswith("Bearer ") \
+                and not request.headers.get("x-cron-secret"):
+            _REQ_CALLER_ANON.set(True)   # 🆕 基本 Opus: ログインなしの要求は Sonnet (_claude_prefer_opus)
         if _p.startswith("/api/") and _p not in _AI_DISABLED_ALLOWED_EXACT and not _p.startswith(_AI_DISABLED_ALLOWED_PREFIXES):
             _auth = request.headers.get("authorization") or ""
             if _auth.startswith("Bearer "):
                 _claims = _verify_session_token(_auth[len("Bearer "):].strip())
+                if _claims and _claims.get("token_type") == "impersonation" and _claims.get("student_id"):
+                    # 🆕 なりすまし (塾長の確認入室) でも、ライトの生徒の画面ならライトと同じモデル (Opus にしない)。断りはしない。
+                    if _load_student_gate(_claims["student_id"])[1] == _TIER_LIGHT:
+                        _REQ_CALLER_LIGHT.set(True)
                 if _claims and _claims.get("token_type") != "impersonation" and _claims.get("student_id"):
                     # ★権限は1回の解決で両方 (塾生アプリのみ枠 / 機能層) を取る。
                     #   別々に引くと DB 往復が2倍になり、TTL 中に食い違う余地も生まれる。
                     _blocked, _tier = _load_student_gate(_claims["student_id"])
+                    if _tier == _TIER_LIGHT:
+                        _REQ_CALLER_LIGHT.set(True)   # 🆕 基本 Opus でもライトには使わせない (_claude_prefer_opus)
                     if _blocked:
                         return JSONResponse(
                             {"detail": "この生徒は塾生アプリ(宿題/予定/出欠/動画)専用です。AI機能はご利用いただけません。"},
@@ -14484,6 +14507,38 @@ def _claude_modern_model(model):
     return _MODERN_CLAUDE_FOR[m.group(1)]
 
 
+def _claude_prefer_opus(model, student_id=None, body=None):
+    """🆕 [2026-12-10 塾長「1 基本Opusにする」] Sonnet 5.5 を頼んだ呼び出しは Opus 5.5 で答える
+    (降格は Opus → Sonnet 5.5 → Sonnet 4.6 → Haiku 5.5 → Gemini → GPT のまま)。替えないもの:
+    CLAUDE_DEFAULT_OPUS=0 / CLAUDE_MODERN_MODELS=0・Haiku (JSON の直しなど)・AI学習アプリ (ライト) の生徒
+    (student_id で分かるとき・入口の middleware がライトの生徒の要求と覚えたとき (なりすましも)。★生徒の層の判定そのものが DB 障害で
+    失敗すると _load_student_gate は 'full' を返す設計 = そのあいだライトでも Opus になりうる (30 秒・費用だけの話))・ログインなしの公開ルート・
+    最後が assistant の書き出し指定 (prefill = 旧世代だけで答える。替えると Opus 4.7 に行く)・内部キー _keep_model
+    (同じモデルでやり直したい呼び出し = 添削の見直し)。"""
+    if str(model or "") != "claude-sonnet-5-5" or not _claude_modern_enabled() or not _claude_default_opus_enabled():
+        return model
+    if isinstance(body, dict) and (body.get("_keep_model") or _claude_has_prefill(body)):
+        return model
+    try:
+        if _REQ_CALLER_LIGHT.get() or _REQ_CALLER_ANON.get():
+            return model
+        if student_id is not None and _student_tier(student_id) == _TIER_LIGHT:
+            return model
+    except Exception:
+        return model
+    return "claude-opus-5-5"
+
+
+def _weekly_batch_model(model, sid):
+    """週次の Batch (案3・案6) も AI学習アプリ (ライト) の生徒には Opus を使わない (Sonnet 5.5)。判定できなければ Sonnet。"""
+    try:
+        if _student_tier(sid) != _TIER_LIGHT:
+            return model
+    except Exception:
+        pass
+    return "claude-sonnet-5-5" if str(model).startswith("claude-opus") else model
+
+
 def _claude_has_prefill(body: dict) -> bool:
     msgs = (body or {}).get("messages") or []
     return bool(msgs) and isinstance(msgs[-1], dict) and msgs[-1].get("role") == "assistant"
@@ -15446,6 +15501,10 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
     # 🆕 [2026-12-10 塾長決定「案1」] 旧世代 (4.x) の名前は新世代 (5.5) に読み替える (CLAUDE_MODERN_MODELS=0 で戻す)。
     #   ★light の置き換えの**後**に読み替える (light の Sonnet 4.6 → Sonnet 5.5)。
     requested_model = _claude_modern_model(requested_model)
+    # 🆕 [2026-12-10 塾長「基本Opusにする」] Sonnet 5.5 → Opus 5.5 (ライトの生徒・CLAUDE_DEFAULT_OPUS=0 は替えない)
+    _sonnet_asked = requested_model
+    requested_model = _claude_prefer_opus(requested_model, student_id, body)
+    _opus_by_default = requested_model != _sonnet_asked
     # ⏱ per-call timeout (2026-07-20): 非ストリーミングなので応答は生成完了まで届かない。
     # 長文生成 (curriculum の 12k tokens 級 JSON 等) は 180s では生成途中に socket timeout →
     # リトライ 3 連 (input 3 重課金) → 降格の悪循環になるため、caller が "_timeout_s" で延長できる。
@@ -15463,6 +15522,8 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
     except (TypeError, ValueError):
         _deadline_s = 0.0
     _deadline_at = (_t.time() + _deadline_s) if _deadline_s > 0 else None
+    # ⏱ 基本 Opus で替えた呼び出しは、時間の枠があれば Opus に枠の 65% までしか使わせない (遅いときに Sonnet 5.5 の出番を残す)
+    _opus_until = (_t.time() + _deadline_s * 0.65) if (_opus_by_default and _deadline_s > 0) else None
     _no_provider_fallback = bool(body.get("_no_provider_fallback"))
     # フォールバック chain: 重複除去
     chain = []
@@ -15483,6 +15544,7 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
         tier_body.pop("_effort", None)  # 内部キー: 下の新世代の組み立てで使う
         tier_body.pop("_deadline_s", None)  # 内部キー
         tier_body.pop("_no_provider_fallback", None)  # 内部キー
+        tier_body.pop("_keep_model", None)  # 内部キー (基本 Opus にしない)
         if _deadline_at is not None and _t.time() >= _deadline_at:
             last_error_code = last_error_code or "deadline"
             log.warning(f"[AI failsafe] deadline {_deadline_s:.0f}s reached before {model} (kind={kind})")
@@ -15519,6 +15581,12 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                         last_error_code = last_error_code or "deadline"
                         break
                     _this_timeout = max(5, min(req_timeout_s, int(_left)))
+                if _opus_until is not None and model == requested_model:
+                    _left_opus = _opus_until - _t.time()
+                    if _left_opus < 5:
+                        last_error_code = last_error_code or "opus_window"
+                        break
+                    _this_timeout = max(5, min(_this_timeout, int(_left_opus)))
                 with urllib.request.urlopen(req, timeout=_this_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     # 🆕 新世代: 考えた中身 (thinking) を外す (呼び出し側は content[0]["text"] を読む)。
@@ -37533,7 +37601,7 @@ def _weekly_ai_prepare(*, force: bool = False, now: Optional[datetime] = None) -
         # ★custom_id に生徒の ID を入れない (Anthropic に渡るため)。何番目かだけを送り、番号 → 生徒は kv に持つ。
         ids.append(int(sid))
         reqs.append({"custom_id": f"r{len(ids) - 1}", "params": {
-            "model": WEEKLY_AI_MODEL, "max_tokens": 8000, "system": system,
+            "model": _weekly_batch_model(WEEKLY_AI_MODEL, sid), "max_tokens": 8000, "system": system,
             "messages": [{"role": "user", "content": user}],
             "output_config": {"effort": "medium"}}})
         basis[str(sid)] = {"hours": stats.get("hours", 0), "problems": stats.get("problems_done", 0),
@@ -38071,7 +38139,7 @@ def _weekly_plan_prepare(*, force: bool = False, now: Optional[datetime] = None)
         ids.append(int(sid))
         allowed[str(sid)] = _weekly_plan_allowed_units(m)
         reqs.append({"custom_id": f"r{len(ids) - 1}", "params": {
-            "model": WEEKLY_PLAN_MODEL, "max_tokens": 6000, "system": system,
+            "model": _weekly_batch_model(WEEKLY_PLAN_MODEL, sid), "max_tokens": 6000, "system": system,
             "messages": [{"role": "user", "content": user}], "output_config": {"effort": "medium"}}})
     if not reqs:
         _weekly_ai_kv_save(week, "batch", {"id": None, "state": "empty", "n": 0, "at": _utc_naive_iso()}, prefix=_WP)
@@ -41645,6 +41713,7 @@ def _essay_grade_two_pass(body: dict, *, student_id, skip_light: bool) -> dict:
         ]
         b2["_deadline_s"] = int(min(120, left))
         b2["_no_provider_fallback"] = True   # 見直しは Claude だけ (駄目なら 1 回目を使う)
+        b2["_keep_model"] = True             # 1 回目が Sonnet に降格していたら、見直しも Sonnet (基本 Opus で戻さない)
         try:
             d2 = _call_anthropic_safe(b2, kind="call_essay_review", student_id=student_id, skip_light=True)
             t2 = _essay_text_of(d2)
@@ -42559,8 +42628,14 @@ def ai_proxy(payload: AIProxyRequest, request: Request, authorization: Optional[
     if (payload.model or "").startswith("gemini-") and _ai_planning_claude_first() and ANTHROPIC_API_KEY:
         payload.model = "claude-sonnet-5-5"
         body["model"] = "claude-sonnet-5-5"
-        # ⏱ この経路は画面から Vercel の中継 (120 秒で切る) を通るので、降格込みで 100 秒までに返す
-        body["_deadline_s"] = 100
+        # ⏱ この経路は画面から Vercel の中継 (120 秒で切る) を通るので、降格込みで 85 秒 + Gemini 30 秒 (打ち切りの最小) = 115 秒までに返す
+        #   (2026-12-10 基本 Opus で 100 → 85・Gemini に回ったときの打ち切りが無く 120 秒を超えうった)
+        body["_deadline_s"] = 85
+        body["_timeout_cap_s"] = 30
+    # ⏱ 🆕 2026-12-10 (基本 Opus): mypage の模試の成績表の読み取りも Vercel の中継 (120 秒) を通る → 85 秒 + Gemini 30 秒まで
+    if payload.kind in ("exam_photo_scan", "exam_pdf_scan") and not body.get("_deadline_s"):
+        body["_deadline_s"] = 85
+        body["_timeout_cap_s"] = 30
     # Gemini ルート: model="gemini-*" を frontend から指定された場合は直接 Gemini を呼ぶ
     # (塾長指示 2026-05-06: コスト削減のため text 系 AI 機能は Gemini に切替)
     # Vision (image) は Gemini route 未対応 → Anthropic に強制 fallback
@@ -46316,6 +46391,9 @@ def _grade_one_view(view_id: str, prompt: str, level: str,
 
     try:
         if view_def["kind"] == "anthropic":
+            # ⏱ 呼び出し側が 90 秒で待つのをやめるので、こちらも 85 秒で切る (基本 Opus で遅くなっても裏で走り続けて課金しない)
+            body["_deadline_s"] = 85
+            body["_no_provider_fallback"] = True
             data = _call_anthropic_safe(body, kind=f"grade_view_{view_id}", student_id=None)
         elif view_def["kind"] == "openai":
             data = _call_openai(body, kind=f"grade_view_{view_id}")
@@ -46951,6 +47029,9 @@ def _solve_one_ai(ai_id: str, images: Optional[list], mime_pdf: bool,
 
     try:
         if ai_def["kind"] == "anthropic":
+            # ⏱ 呼び出し側が 90 秒で待つのをやめるので、こちらも 85 秒で切る (ほかの AI は別に並んで解いている)
+            body["_deadline_s"] = 85
+            body["_no_provider_fallback"] = True
             data = _call_anthropic_safe(body, kind=f"tutor_solve_{ai_id}", student_id=None)
         elif ai_def["kind"] == "openai":
             # 🛡️ 致命 fix (2026-05-13 3視点review): body["model"] が無視され env default model

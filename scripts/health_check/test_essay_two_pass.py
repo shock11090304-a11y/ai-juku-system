@@ -63,6 +63,8 @@ class Fake:
 def main():
     print("✏️ 答案の添削 (Opus 5.5・採点 → 見直し) 回帰テスト\n")
     from test_sapuri_lessons import load_main
+    # 名前の読み替え・降格の順を見るテストなので「基本 Opus」(CLAUDE_DEFAULT_OPUS) は切る (基本 Opus は test_claude_default_opus.py)
+    os.environ["CLAUDE_DEFAULT_OPUS"] = "0"
     mod = load_main()
     mod.ANTHROPIC_API_KEY = "test-anthropic"
     fake = Fake()

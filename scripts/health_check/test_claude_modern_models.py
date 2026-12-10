@@ -80,6 +80,8 @@ class FakeAnthropic:
 
 def main():
     print("🆕 Claude 新世代への入れかえ 回帰テスト\n")
+    # 名前の読み替え・降格の順を見るテストなので「基本 Opus」(CLAUDE_DEFAULT_OPUS) は切る (基本 Opus は test_claude_default_opus.py)
+    os.environ["CLAUDE_DEFAULT_OPUS"] = "0"
     mod = load_main()
     mod.ANTHROPIC_API_KEY = "test-anthropic"
     mod.GEMINI_API_KEY = ""
