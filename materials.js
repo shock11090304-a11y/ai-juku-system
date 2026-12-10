@@ -5,6 +5,7 @@
  *   material_detail_view {id}                      詳細を開いた
  *   material_sample_click {id, from, type}         無料見本を押した (from: list / detail / bar)
  *   material_buy_click {id, store, from}           購入先へ移動するボタンを押した (★購入完了・売上ではない)
+ *   video_course_click {id, kind, from}            動画講座の欄から申込書 (kind=form)・見本 (kind=sample) へ移動した (2026-12-10)
  * 本番ドメイン以外 (ローカルのプレビューなど) では送らず console に出すだけ。
  * 2026-10-18: 見出し画像 (image)・演習回数 (rounds)・重複の注意 (overlap / compare)・印刷 (printing)・教材ごとの利用条件 (terms) に対応。
  *   重複の注意は、カードでも詳細でも購入ボタンより前に出す。見本の無い教材は、カードの 2 つ目のボタンを購入にする。
@@ -153,6 +154,9 @@
       track('material_sample_click', { id: id, from: from, type: m && m.sample ? m.sample.type : '' });
     } else if (a.getAttribute('data-track') === 'buy') {
       track('material_buy_click', { id: id, store: a.getAttribute('data-store'), from: from });
+    } else if (a.getAttribute('data-track') === 'course' || a.getAttribute('data-track') === 'course-sample') {
+      // 2026-12-10: 動画講座の欄 (materials.html #videos) から申込書・見本へ移動した (★申込・売上ではない)
+      track('video_course_click', { id: id, kind: a.getAttribute('data-track') === 'course' ? 'form' : 'sample', from: from });
     }
   });
 

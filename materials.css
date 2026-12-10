@@ -268,3 +268,18 @@ noscript .wrap{display:block;padding:2rem 22px}
 .buyform button{border:0;cursor:pointer;font-family:inherit}
 .thanks-box{max-width:640px;margin:0 auto;background:#fff;border:1px solid rgba(13,31,60,.15);border-radius:14px;padding:1.4rem 1.5rem}
 .thanks-box ol{padding-left:1.2rem;line-height:1.9}
+
+/* ===== 動画講座の欄 (2026-12-10・materials.html #videos) ===== */
+.hero-jump{display:flex;flex-wrap:wrap;gap:.6rem;margin-top:1.4rem}
+.vsec{background:var(--paper);border-bottom:1px solid var(--line)}
+.kicker-dark{font-size:.74rem;font-weight:800;letter-spacing:.22em;color:var(--gold-ink);margin-bottom:.3rem}
+.vcard .mt{font-size:1.1rem}
+.vcard .price-row{display:block}
+.vsub{display:block;margin-top:.35rem;font-size:.8rem;font-weight:700;color:var(--ink-soft);line-height:1.6}
+.card-actions.one{grid-template-columns:1fr}
+.card-actions.one .btn{white-space:normal}
+.vcard .card-actions .btn{text-wrap:balance}
+.vnote{margin-top:1.8rem;font-size:.84rem;color:var(--ink-soft);line-height:1.8}
+@media(max-width:520px){
+  .hero-jump .btn{flex:1 1 0;padding:.85em .6em;white-space:nowrap;font-size:.95rem}
+}
