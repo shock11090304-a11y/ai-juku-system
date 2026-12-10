@@ -4203,6 +4203,12 @@ async def _start_background_tasks():
         _BACKGROUND_TASKS.append(task)
         log.info("[Startup] Weekly reports scheduler launched (target Sun JST 19:00)")
 
+    # 📨 案3 (2026-12-10): 週次レポートの AI コメント (Opus 5.5 + Batch・日曜 16:00 JST)。WEEKLY_REPORT_AI_MODE=off なら登録しない。
+    if CRON_SECRET and ANTHROPIC_API_KEY and _weekly_ai_mode() != "off":
+        task = asyncio.create_task(_weekly_ai_comments_scheduler())
+        _BACKGROUND_TASKS.append(task)
+        log.info(f"[Startup] Weekly AI comments scheduler launched (Sun JST {_weekly_ai_hour()}:00, mode={_weekly_ai_mode()})")
+
     # 📣 週半ばの一声 scheduler (毎週水曜 JST 18:00・2026-09-09): 今週 0 問の生徒へ LINE/メール 1 通。
     #   MIDWEEK_NUDGE_ENABLED=0 なら登録しない (= 実行履歴が無いだけなので health の停止判定にも出ない)。
     if CRON_SECRET and MIDWEEK_NUDGE_ENABLED:
@@ -14258,14 +14264,16 @@ def _estimate_anthropic_cost_usd(model: str, input_tokens: int, output_tokens: i
 
 def _record_anthropic_usage(model: str, input_tokens: int, output_tokens: int,
                               *, cache_creation_tokens: int = 0, cache_read_tokens: int = 0,
-                              kind: Optional[str] = None, student_id: Optional[int] = None) -> None:
-    """🛡️ Anthropic API 成功時に usage を anthropic_usage_log に記録 (best-effort・例外時 silent)"""
+                              kind: Optional[str] = None, student_id: Optional[int] = None,
+                              price_factor: float = 1.0) -> None:
+    """🛡️ Anthropic API 成功時に usage を anthropic_usage_log に記録 (best-effort・例外時 silent)。
+    price_factor: Batch API は 0.5 (2026-12-10)。"""
     if not model or (input_tokens <= 0 and output_tokens <= 0
                      and cache_creation_tokens <= 0 and cache_read_tokens <= 0):
         return
     try:
         cost = _estimate_anthropic_cost_usd(model, input_tokens, output_tokens,
-                                            cache_creation_tokens, cache_read_tokens)
+                                            cache_creation_tokens, cache_read_tokens) * float(price_factor or 1.0)
         conn = db()
         c = conn.cursor()
         c.execute(
@@ -37116,7 +37124,19 @@ def _weekly_report_minimal_ctx(name: str, stats: dict) -> dict:
 
 
 def _weekly_coach_comments(ctx: dict) -> dict:
-    """今週の成長ポイント(2点)+全体評価を AI 生成し ctx に格納。失敗時は fallback。"""
+    """今週の成長ポイント(2点)+全体評価を AI 生成し ctx に格納。失敗時は fallback。
+    🆕 案3 (2026-12-10): 日曜の Batch (Opus 5.5) のコメントが使える週はそれを使う (_weekly_ai_comment_for)。"""
+    try:
+        _ai = _weekly_ai_comment_for(ctx)
+    except Exception as _we:
+        _ai = None
+        log.warning(f"[WeeklyReport] 新しい AI コメントを読めませんでした (従来のコメントで送ります): {type(_we).__name__}")
+    if _ai and len(_ai.get("growth_points") or []) >= 2 and _ai.get("evaluation"):
+        ctx["growth_points"] = _ai["growth_points"]
+        ctx["evaluation"] = _ai["evaluation"]
+        ctx["next_focus"] = _ai.get("next_focus") or ""
+        ctx["ai_source"] = "opus_batch"
+        return ctx
     fb = _weekly_coach_comments_fallback(ctx)
     try:
         subj_lines = ", ".join(
@@ -37127,7 +37147,8 @@ def _weekly_coach_comments(ctx: dict) -> dict:
                   "前向きで具体的なコメントを書きます。誇張・断定・不確実な約束は避け、与えられた数値の事実に基づき、"
                   "生徒の努力を認めつつ次の一歩を示します。丁寧語で。")
         user = (
-            f"生徒: {ctx['name']}（{ctx['grade']}） / 第一志望: {ctx['university']} {ctx['faculty']}\n"
+            # 🆕 2026-12-10 塾長決定: 名前は AI に渡さない (学年だけ)
+            f"学年: {ctx['grade']} / 第一志望: {ctx['university']} {ctx['faculty']}\n"
             f"今週の実績: 学習時間 約{ctx['hours']}時間 / 演習 {ctx['problems_done']}問 / 正答率 {ctx['accuracy']}%\n"
             f"科目別: {subj_lines} / 今週の弱点: {ctx.get('weakest_subject') or '特になし'}\n"
             f"小テスト得点率: 今週 {qz.get('week')}% / 直近1ヶ月 {qz.get('month')}%\n\n"
@@ -37176,6 +37197,497 @@ def _weekly_coach_comments(ctx: dict) -> dict:
     return ctx
 
 
+# ===== 📨 案3 (2026-12-10 塾長決定): 週次レポートの AI コメントを Opus 5.5 + Batch API で =====
+# - 日曜 16:00 JST (WEEKLY_AI_COMMENT_HOUR_JST) に、送る見込みの生徒 (今週の活動がある在籍生) の分を 1 つの Batch で頼む
+#   (Batch は通常の半額)。宿題・ドリル・弱点も AI に渡す。**名前は AI に渡さない** (〔生徒〕さん と書かせ、送る直前に名前を入れる)。
+# - WEEKLY_REPORT_AI_MODE (呼ぶたびに読む): review (既定・確認モード) / live / off。
+#   review: 塾長が CEO の「📨 週次AIコメント」で見て「承認」を押した週だけ新しいコメントで送る。押さなければ従来 (Haiku) のコメント。
+#   live: 承認なしで新しいコメントを使う (塾長が「×」を付けた生徒だけ従来)。off: 今までどおり (Batch も頼まない)。
+# - Batch が 18:45 JST までに返らなければ取り消し、その週は従来のコメントで送る (レポートは止めない)。
+# - 置き場所は kv_settings の 1 週 3 行 (weekly_ai:<週の日曜>:batch / :comments / :review)。生徒の表を足さない (削除・統合の一覧に影響しない)。
+#   コメントに名前は入らない (〔生徒〕のまま保存)。8 週より古い行は次に頼むときに消す。
+WEEKLY_AI_MODEL = "claude-opus-5-5"
+_WR_AI_NAME_TOKEN = "〔生徒〕"
+_WEEKLY_AI_DEADLINE_HM = (18, 45)   # この時刻 (JST・日曜) までに返らなければ取り消す (19:00 の送信に間に合わせる)
+_WEEKLY_AI_CACHE = {"week": None, "at": 0.0, "comments": None, "review": None}
+
+
+def _weekly_ai_mode() -> str:
+    v = (os.getenv("WEEKLY_REPORT_AI_MODE") or "review").strip().lower()
+    return v if v in ("off", "review", "live") else "review"
+
+
+def _weekly_ai_hour() -> int:
+    try:
+        h = int(os.getenv("WEEKLY_AI_COMMENT_HOUR_JST") or "16")
+    except ValueError:
+        h = 16
+    return max(10, min(18, h))
+
+
+def _weekly_ai_week_key(now: Optional[datetime] = None) -> str:
+    """その週次レポートの回の日曜 (JST) 'YYYY-MM-DD' (_weekly_report_batch_bounds と同じ回)。"""
+    lo, _hi = _weekly_report_batch_bounds(now)
+    return (datetime.strptime(lo, "%Y-%m-%d %H:%M:%S") + timedelta(hours=9)).date().isoformat()
+
+
+def _weekly_ai_kv_load(week: str, part: str):
+    raw = _kv_get(f"weekly_ai:{week}:{part}")
+    if not raw:
+        return {}
+    try:
+        v = json.loads(raw)
+        return v if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def _weekly_ai_kv_save(week: str, part: str, value: dict) -> bool:
+    _WEEKLY_AI_CACHE["at"] = 0.0
+    return _kv_set(f"weekly_ai:{week}:{part}", json.dumps(value, ensure_ascii=False, default=str))
+
+
+def _weekly_ai_extra(sid: int, since_txt: str) -> dict:
+    """AI に渡す追加の材料 (名前なし): 弱点の上位 3 つ・今週出したドリルの数と正答率・単元。読めなければ空。"""
+    out = {"weak": [], "drills": {"n": 0, "correct": 0, "total": 0, "units": []}}
+    conn = db()
+    try:
+        c = conn.cursor()
+        try:
+            has_acc = _table_has_column("student_weakness", "qa_accuracy")
+            c.execute(
+                "SELECT subject, topic, question_count" + (", qa_accuracy" if has_acc else "") +
+                " FROM student_weakness WHERE student_id = ? AND topic IS NOT NULL AND topic <> '' AND subject <> 'eiken' "
+                "ORDER BY question_count DESC LIMIT 3", (int(sid),))
+            for r in c.fetchall():
+                acc = r["qa_accuracy"] if has_acc else None
+                out["weak"].append({"subject": _weekly_subject_label(r["subject"]), "topic": str(r["topic"])[:40],
+                                    "n": int(r["question_count"] or 0),
+                                    "acc": (round(float(acc) * 100) if acc is not None else None)})
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        try:
+            c.execute(
+                "SELECT d.subject, d.unit, a.score_correct, a.score_total FROM grammar_drill_assignments a "
+                "JOIN grammar_drills d ON d.id = a.drill_id WHERE a.student_id = ? AND a.status = 'completed' "
+                "AND a.completed_at >= ? AND COALESCE(d.created_by, '') <> 'diagnostic' ORDER BY a.completed_at",
+                (int(sid), since_txt))
+            units = []
+            for r in c.fetchall():
+                out["drills"]["n"] += 1
+                out["drills"]["correct"] += int(r["score_correct"] or 0)
+                out["drills"]["total"] += int(r["score_total"] or 0)
+                u = f"{_weekly_subject_label(r['subject'])} {str(r['unit'] or '')[:30]}".strip()
+                if u and u not in units:
+                    units.append(u)
+            out["drills"]["units"] = units[:5]
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+    finally:
+        conn.close()
+    return out
+
+
+def _weekly_ai_prompt(ctx: dict, extra: dict, hw: Optional[dict]) -> tuple:
+    """(system, user)。★名前を入れない (ctx['name'] は読まない)。"""
+    system = (
+        "あなたは中高生向けオンライン塾の学習コーチです。保護者に毎週届ける学習レポートに載せるコメントを書きます。"
+        f"生徒の名前は知らされていません。生徒は必ず「{_WR_AI_NAME_TOKEN}さん」と書いてください (送る前に名前に置き換えます)。"
+        "与えられた数値と事実だけに基づき、誇張・断定・成績や合格の約束をしないこと。数値は「約」で丸めてかまいません "
+        "(送る時刻までに数問増えることがあるため)。努力を具体的に認めたうえで、次の一歩を 1 つに絞って示します。"
+        "宿題の未提出があれば責めずに、ご家庭でかけられる短い声かけを添えます。丁寧語で、保護者が 30 秒で読める長さにします。"
+    )
+    subj = ", ".join(
+        f"{_weekly_subject_label(k)} {v.get('correct', 0)}/{v.get('total', 0)}"
+        for k, v in (ctx.get("subject_stats") or {}).items()
+    ) or "記録なし"
+    qz = ctx.get("quiz") or {}
+    prog = ctx.get("progress") or {}
+    lines = [
+        f"学年: {ctx.get('grade') or '—'} / 第一志望: {ctx.get('university') or '未設定'} {ctx.get('faculty') or ''}".rstrip(),
+        f"入試まで: {str(ctx['days_until']) + '日' if ctx.get('days_until') is not None else '未設定'}"
+        + (f" / 計画: フェーズ {prog.get('cur')}/{prog.get('total')}「{prog.get('phase') or ''}」・期間の経過 {prog.get('pct')}%" if prog else ""),
+        f"今週の実績: 学習時間 約{ctx.get('hours', 0)}時間 / 演習 {ctx.get('problems_done', 0)}問 / 正答率 {ctx.get('accuracy', 0)}%",
+        f"科目別 (正解/解いた数): {subj} / いちばん課題の科目: {_weekly_subject_label(ctx.get('weakest_subject')) if ctx.get('weakest_subject') else '特になし'}",
+        f"小テスト得点率: 今週 {qz.get('week') if qz.get('week') is not None else '—'}% / 直近1ヶ月 {qz.get('month') if qz.get('month') is not None else '—'}%",
+    ]
+    d = (extra or {}).get("drills") or {}
+    if d.get("n"):
+        acc = round(100 * d["correct"] / d["total"]) if d.get("total") else None
+        lines.append(f"今週提出したドリル: {d['n']}本" + (f" (正答率 {acc}%)" if acc is not None else "")
+                     + (f" / 単元: {'・'.join(d.get('units') or [])}" if d.get("units") else ""))
+    # ドリルが 0 本の週は書かない (演習は道場・宿題でもしているので、「提出が無かった」と書かせない)
+    if hw:
+        lines.append(f"今週の宿題: 届いた {int(hw.get('delivered') or 0)}本 / 提出 {int(hw.get('submitted') or 0)}本 / "
+                     f"まだ出していない {int(hw.get('pending') or 0)}本 (うち〆を過ぎた {int(hw.get('overdue') or 0)}本)")
+    wk = (extra or {}).get("weak") or []
+    if wk:
+        lines.append("弱点 (よく間違える単元・多い順): " + " / ".join(
+            f"{w['subject']} {w['topic']}" + (f" (正答率 {w['acc']}%)" if w.get("acc") is not None else "") for w in wk))
+    user = "\n".join(lines) + (
+        "\n\n次の JSON だけを出力してください (前後の説明・コードフェンスは付けない):\n"
+        '{"growth_points": ["今週の良かった点1 (60〜90字・具体的な事実に触れる)", "良かった点2 (60〜90字)"], '
+        '"evaluation": "いまの学習段階の評価と今後の方針 (90〜140字)", '
+        '"next_focus": "来週の重点とご家庭での声かけ (60〜100字)"}'
+    )
+    return system, user
+
+
+def _weekly_ai_parse(text: str) -> Optional[dict]:
+    """AI の答え → {gp:[2], ev, nf}。形が合わなければ None。〔生徒〕以外の〔〕・{ } が残っていたら None。"""
+    try:
+        parsed = _ai_reply_json_dict({"content": [{"type": "text", "text": text or ""}]})
+    except Exception:
+        parsed = None
+    if not isinstance(parsed, dict):
+        return None
+    gp = [str(x).strip() for x in (parsed.get("growth_points") or []) if isinstance(x, (str, int, float)) and str(x).strip()][:2]
+    ev = str(parsed.get("evaluation") or "").strip()
+    nf = str(parsed.get("next_focus") or "").strip()
+    if len(gp) < 2 or not ev:
+        return None
+    out = {"gp": [g[:220] for g in gp], "ev": ev[:320], "nf": nf[:240]}
+    blob = "".join(out["gp"]) + out["ev"] + out["nf"]
+    if re.search(r"[{}]", blob) or re.search(r"〔(?!生徒〕)", blob):
+        return None
+    return out
+
+
+def _weekly_ai_fill_name(text: str, name: str) -> str:
+    nm = (name or "").strip()
+    s = str(text or "")
+    if nm:
+        return s.replace(_WR_AI_NAME_TOKEN, nm)
+    return s.replace(f"{_WR_AI_NAME_TOKEN}さん", "お子さま").replace(_WR_AI_NAME_TOKEN, "お子さま")
+
+
+def _anthropic_batch_request(method: str, url: str, body: Optional[dict] = None, timeout: int = 60) -> bytes:
+    req = urllib.request.Request(
+        url, data=(json.dumps(body).encode("utf-8") if body is not None else None),
+        headers={"x-api-key": ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
+        method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def _weekly_ai_targets() -> list:
+    """週次レポートの送り先と同じ生徒 (cron_weekly_reports の SELECT と同じ条件)。名前は読まない。"""
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute(
+            "SELECT id FROM students "
+            f"WHERE {_enrolled_sql()} AND (course = 'kokuritsu_nankan' OR status IN ('paid', 'past_due')) "
+            f"AND {_synth_exclude_sql()}")
+        return [int(r["id"]) for r in c.fetchall()]
+    finally:
+        conn.close()
+
+
+def _weekly_ai_prepare(*, force: bool = False, now: Optional[datetime] = None) -> dict:
+    """今週の分を Batch で頼む。同じ週に頼み済みなら何もしない (force は前の Batch が終わった/取り消した後だけ)。"""
+    week = _weekly_ai_week_key(now)
+    if _weekly_ai_mode() == "off":
+        return {"week": week, "state": "off"}
+    if not ANTHROPIC_API_KEY:
+        return {"week": week, "state": "no_key"}
+    prev = _weekly_ai_kv_load(week, "batch")
+    if prev.get("id") and not (force and prev.get("state") in ("collected", "canceled", "failed")):
+        return {"week": week, "state": "exists", "batch_state": prev.get("state")}
+    lo, _hi = _weekly_report_window()
+    since_txt = lo.astimezone(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    sids = _weekly_ai_targets()
+    try:
+        hw_by_sid = _weekly_report_homework_batch(sids, lo, _hi) or {}
+    except Exception as e:
+        log.warning(f"[WeeklyAI] 宿題を数えられませんでした (宿題なしで頼みます): {type(e).__name__}")
+        hw_by_sid = {}
+    reqs, basis = [], {}
+    for sid in sids:
+        try:
+            stats = _compute_weekly_stats(sid, days=7)
+            if stats["hours"] == 0 and stats["questions"] == 0 and stats["problems_done"] == 0:
+                continue   # 活動の無い週は通常レポートを送らない (「今週は 0 問」に AI コメントは無い)
+            ctx = _build_weekly_report_ctx(sid, "", stats)
+            system, user = _weekly_ai_prompt(ctx, _weekly_ai_extra(sid, since_txt), hw_by_sid.get(sid))
+        except Exception as e:
+            log.warning(f"[WeeklyAI] sid={sid} の材料を作れませんでした: {type(e).__name__}")
+            continue
+        reqs.append({"custom_id": f"s{sid}", "params": {
+            "model": WEEKLY_AI_MODEL, "max_tokens": 8000, "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "output_config": {"effort": "medium"}}})
+        basis[str(sid)] = {"hours": stats.get("hours", 0), "problems": stats.get("problems_done", 0),
+                           "accuracy": stats.get("accuracy", 0)}
+    if not reqs:
+        _weekly_ai_kv_save(week, "batch", {"id": None, "state": "empty", "n": 0, "at": _utc_naive_iso()})
+        return {"week": week, "state": "empty", "n": 0}
+    try:
+        data = json.loads(_anthropic_batch_request("POST", "https://api.anthropic.com/v1/messages/batches",
+                                                   {"requests": reqs}, timeout=120).decode("utf-8"))
+    except Exception as e:
+        log.error(f"[WeeklyAI] Batch を頼めませんでした: {type(e).__name__}: {str(e)[:200]}")
+        _weekly_ai_kv_save(week, "batch", {"id": None, "state": "failed", "n": len(reqs), "at": _utc_naive_iso(),
+                                           "error": type(e).__name__})
+        return {"week": week, "state": "failed", "n": len(reqs), "error": type(e).__name__}
+    _weekly_ai_kv_save(week, "batch", {"id": data.get("id"), "state": "submitted", "n": len(reqs),
+                                       "at": _utc_naive_iso(), "basis": basis})
+    # 8 週より古い週の行を消す (1 週 3 行・名前なし)
+    try:
+        cutoff = (datetime.strptime(week, "%Y-%m-%d") - timedelta(days=56)).date().isoformat()
+        conn = db()
+        try:
+            conn.cursor().execute("DELETE FROM kv_settings WHERE key LIKE 'weekly_ai:%' AND key < ?", (f"weekly_ai:{cutoff}",))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    log.info(f"[WeeklyAI] Batch submitted week={week} n={len(reqs)}")
+    return {"week": week, "state": "submitted", "n": len(reqs)}
+
+
+def _weekly_ai_collect(week: Optional[str] = None) -> dict:
+    """Batch が終わっていれば結果を読み、コメントを保存する。終わっていなければ状態だけ返す。"""
+    week = week or _weekly_ai_week_key()
+    b = _weekly_ai_kv_load(week, "batch")
+    if not b.get("id"):
+        return {"week": week, "state": b.get("state") or "none"}
+    if b.get("state") in ("collected", "canceled"):
+        return {"week": week, "state": b["state"], "ok": b.get("ok", 0), "n": b.get("n", 0), "already": True}
+    info = json.loads(_anthropic_batch_request("GET", f"https://api.anthropic.com/v1/messages/batches/{b['id']}").decode("utf-8"))
+    if info.get("processing_status") != "ended":
+        return {"week": week, "state": "in_progress", "counts": info.get("request_counts") or {}}
+    url = info.get("results_url") or f"https://api.anthropic.com/v1/messages/batches/{b['id']}/results"
+    raw = _anthropic_batch_request("GET", url, timeout=120).decode("utf-8")
+    comments = _weekly_ai_kv_load(week, "comments")
+    ok = bad = 0
+    cost = 0.0
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        cid = str(item.get("custom_id") or "")
+        if not cid.startswith("s") or not cid[1:].isdigit():
+            continue
+        sid = int(cid[1:])
+        res = item.get("result") or {}
+        if res.get("type") != "succeeded":
+            bad += 1
+            continue
+        msg = res.get("message") or {}
+        u = msg.get("usage") or {}
+        try:
+            _record_anthropic_usage(msg.get("model") or WEEKLY_AI_MODEL, int(u.get("input_tokens") or 0),
+                                    int(u.get("output_tokens") or 0), kind="weekly_report_comment_batch",
+                                    student_id=sid, price_factor=0.5)
+            cost += 0.5 * _estimate_anthropic_cost_usd(msg.get("model") or WEEKLY_AI_MODEL,
+                                                       int(u.get("input_tokens") or 0), int(u.get("output_tokens") or 0))
+        except Exception:
+            pass
+        if _strip_claude_thinking(msg, modern=True):
+            bad += 1
+            continue
+        txt = "".join(x.get("text", "") for x in (msg.get("content") or []) if isinstance(x, dict) and x.get("type") == "text")
+        parsed = _weekly_ai_parse(txt)
+        if not parsed:
+            bad += 1
+            continue
+        parsed["basis"] = (b.get("basis") or {}).get(str(sid))
+        comments[str(sid)] = parsed
+        ok += 1
+    _weekly_ai_kv_save(week, "comments", comments)
+    b.update({"state": "collected", "ok": ok, "bad": bad, "ended_at": _utc_naive_iso(), "cost_usd": round(cost, 4)})
+    b.pop("basis", None)
+    _weekly_ai_kv_save(week, "batch", b)
+    log.info(f"[WeeklyAI] collected week={week} ok={ok} bad={bad} cost=${cost:.3f}")
+    return {"week": week, "state": "collected", "ok": ok, "bad": bad, "cost_usd": round(cost, 4)}
+
+
+def _weekly_ai_cancel(week: Optional[str] = None) -> dict:
+    week = week or _weekly_ai_week_key()
+    b = _weekly_ai_kv_load(week, "batch")
+    if not b.get("id") or b.get("state") in ("collected", "canceled"):
+        return {"week": week, "state": b.get("state") or "none"}
+    try:
+        _anthropic_batch_request("POST", f"https://api.anthropic.com/v1/messages/batches/{b['id']}/cancel", {})
+    except Exception as e:
+        log.warning(f"[WeeklyAI] cancel failed: {type(e).__name__}")
+    b["state"] = "canceled"
+    b.pop("basis", None)
+    _weekly_ai_kv_save(week, "batch", b)
+    return {"week": week, "state": "canceled"}
+
+
+def _weekly_ai_comment_for(ctx: dict) -> Optional[dict]:
+    """送るときに使う新しいコメント (名前を入れた形) か None (= 従来のコメント)。
+    review は承認した週だけ・live は承認なしで。どちらも × を付けた生徒は None。"""
+    mode = _weekly_ai_mode()
+    sid = ctx.get("student_id")
+    if mode == "off" or not sid:
+        return None
+    import time as _t
+    week = _weekly_ai_week_key()
+    if _WEEKLY_AI_CACHE["week"] != week or _t.time() - _WEEKLY_AI_CACHE["at"] > 30:
+        _WEEKLY_AI_CACHE.update({"week": week, "at": _t.time(),
+                                 "comments": _weekly_ai_kv_load(week, "comments"),
+                                 "review": _weekly_ai_kv_load(week, "review")})
+    review = _WEEKLY_AI_CACHE["review"] or {}
+    if mode == "review" and not review.get("approved_at"):
+        return None
+    if int(sid) in {int(x) for x in (review.get("rejected") or []) if str(x).isdigit()}:
+        return None
+    cm = (_WEEKLY_AI_CACHE["comments"] or {}).get(str(int(sid)))
+    if not cm:
+        return None
+    nm = ctx.get("name") or ""
+    return {"growth_points": [_weekly_ai_fill_name(g, nm) for g in cm.get("gp") or []][:2],
+            "evaluation": _weekly_ai_fill_name(cm.get("ev"), nm),
+            "next_focus": _weekly_ai_fill_name(cm.get("nf"), nm)}
+
+
+async def _weekly_ai_comments_scheduler():
+    """日曜 WEEKLY_AI_COMMENT_HOUR_JST (既定 16:00) に頼み、2 分ごとに結果を見る。18:45 までに返らなければ取り消す。
+    確認モードで返ってきたら塾長にメール (名前なし)。同じ週は 1 回だけ (kv の batch 行で 2 つのコンテナも重ならない)。"""
+    JST = timezone(timedelta(hours=9))
+    log.info(f"[WeeklyAI] Scheduler started, target Sun JST {_weekly_ai_hour()}:00 (mode={_weekly_ai_mode()})")
+    done_week = None
+    while True:
+        try:
+            now = datetime.now(JST)
+            start = now.replace(hour=_weekly_ai_hour(), minute=0, second=0, microsecond=0)
+            dl = now.replace(hour=_WEEKLY_AI_DEADLINE_HM[0], minute=_WEEKLY_AI_DEADLINE_HM[1], second=0, microsecond=0)
+            week = _weekly_ai_week_key()
+            if now.weekday() == 6 and start <= now < dl - timedelta(minutes=10) and done_week != week:
+                done_week = week
+                if _weekly_ai_mode() == "off":
+                    continue
+                prep = await asyncio.to_thread(_weekly_ai_prepare)
+                res = {"state": prep.get("state")}
+                while prep.get("state") in ("submitted", "exists") and datetime.now(JST) < dl:
+                    res = await asyncio.to_thread(_weekly_ai_collect, week)
+                    if res.get("state") != "in_progress":
+                        break
+                    await asyncio.sleep(120)
+                if res.get("state") == "in_progress":
+                    res = await asyncio.to_thread(_weekly_ai_cancel, week)
+                if (res.get("state") == "collected" and res.get("ok") and not res.get("already")
+                        and _weekly_ai_mode() == "review"):
+                    try:
+                        await asyncio.to_thread(
+                            _send_monitor_email,
+                            f"【確認】今週の週次レポートの AI コメント {res.get('ok')} 件",
+                            "<p>今週の保護者向け週次レポートの AI コメント (Opus 5.5) ができました。</p>"
+                            "<p>CEO ダッシュ → 👨‍🎓 生徒・学習 → <b>📨 週次AIコメント</b> で数通を読み、"
+                            "<b>19:00 までに「承認」</b>を押すと、新しいコメントで全員に送ります。"
+                            "押さなければ従来のコメントで送ります (レポートは止まりません)。</p>"
+                            f'<p><a href="{BASE_URL}/ceo.html">CEO ダッシュを開く</a></p>')
+                    except Exception:
+                        pass
+                _record_scheduler_run("weekly_ai_comments_run", {"week": week, "prepare": prep.get("state"),
+                                                                 "n": prep.get("n"), "result": res.get("state"),
+                                                                 "ok": res.get("ok"), "bad": res.get("bad"),
+                                                                 "mode": _weekly_ai_mode()})
+                continue
+            # 次の日曜の開始時刻まで眠る (今日が日曜で開始前なら今日)
+            days_ahead = (6 - now.weekday()) % 7
+            target = start + timedelta(days=days_ahead)
+            if target <= now:
+                target += timedelta(days=7)
+            await asyncio.sleep(max(60, min((target - now).total_seconds(), 6 * 3600)))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error(f"[WeeklyAI] Scheduler loop error: {type(e).__name__}: {e}", exc_info=True)
+            await asyncio.sleep(600)
+
+
+@app.get("/api/admin/weekly-ai-comments")
+def admin_weekly_ai_comments(week: Optional[str] = None, authorization: Optional[str] = Header(None)):
+    """📨 塾長: 今週の AI コメントを名前を入れて見る (読むだけ)。"""
+    _verify_admin_required(authorization)
+    if week and not re.match(r"^\d{4}-\d{2}-\d{2}$", week):
+        raise HTTPException(status_code=400, detail="week は YYYY-MM-DD")
+    week = week or _weekly_ai_week_key()
+    b = _weekly_ai_kv_load(week, "batch")
+    b.pop("basis", None)
+    review = _weekly_ai_kv_load(week, "review")
+    comments = _weekly_ai_kv_load(week, "comments")
+    names = {}
+    ids = [int(k) for k in comments.keys() if str(k).isdigit()]
+    if ids:
+        conn = db()
+        try:
+            c = conn.cursor()
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                c.execute(f"SELECT id, name, grade FROM students WHERE id IN ({','.join('?' * len(part))})", part)
+                for r in c.fetchall():
+                    names[int(r["id"])] = (r["name"] or "", r["grade"] or "")
+        finally:
+            conn.close()
+    rejected = {int(x) for x in (review.get("rejected") or []) if str(x).isdigit()}
+    items = []
+    for sid in sorted(ids):
+        cm = comments.get(str(sid)) or {}
+        nm, gr = names.get(sid, ("", ""))
+        items.append({"student_id": sid, "name": nm, "grade": gr, "rejected": sid in rejected,
+                      "growth_points": [_weekly_ai_fill_name(g, nm) for g in cm.get("gp") or []],
+                      "evaluation": _weekly_ai_fill_name(cm.get("ev"), nm),
+                      "next_focus": _weekly_ai_fill_name(cm.get("nf"), nm),
+                      "basis": cm.get("basis")})
+    return {"ok": True, "version": 1, "mode": _weekly_ai_mode(), "week": week, "hour_jst": _weekly_ai_hour(),
+            "batch": b, "review": {"approved_at": review.get("approved_at"), "rejected": sorted(rejected)},
+            "items": items}
+
+
+@app.post("/api/admin/weekly-ai-comments/action")
+def admin_weekly_ai_comments_action(payload: dict, authorization: Optional[str] = Header(None)):
+    """📨 塾長: approve / unapprove / reject / unreject (student_id) / prepare (今すぐ頼む・force で頼み直し) / collect。"""
+    _verify_admin_required(authorization)
+    action = str((payload or {}).get("action") or "")
+    week = _weekly_ai_week_key()
+    if action in ("approve", "unapprove", "reject", "unreject"):
+        review = _weekly_ai_kv_load(week, "review")
+        if action == "approve":
+            if not _weekly_ai_kv_load(week, "comments"):
+                raise HTTPException(status_code=409, detail="今週の AI コメントがまだありません")
+            review["approved_at"] = _utc_naive_iso()
+        elif action == "unapprove":
+            review.pop("approved_at", None)
+        else:
+            try:
+                sid = int((payload or {}).get("student_id"))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="student_id が要ります")
+            rej = {int(x) for x in (review.get("rejected") or []) if str(x).isdigit()}
+            (rej.add if action == "reject" else rej.discard)(sid)
+            review["rejected"] = sorted(rej)
+        if not _weekly_ai_kv_save(week, "review", review):
+            raise HTTPException(status_code=503, detail="保存できませんでした")
+        return {"ok": True, "week": week, "review": review}
+    if action == "prepare":
+        if _weekly_ai_mode() == "off":
+            raise HTTPException(status_code=409, detail="WEEKLY_REPORT_AI_MODE=off です")
+        return {"ok": True, **_weekly_ai_prepare(force=bool((payload or {}).get("force")))}
+    if action == "collect":
+        try:
+            return {"ok": True, **_weekly_ai_collect(week)}
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"結果を読めませんでした ({type(e).__name__})")
+    raise HTTPException(status_code=400, detail="action が不明です")
+
+
 _WR_NAVY = "#12324f"; _WR_NAVY2 = "#1b4b6b"; _WR_ORANGE = "#d98324"
 _WR_INK = "#1f2937"; _WR_MUT = "#64748b"; _WR_LINE = "#e2e8f0"
 
@@ -37217,6 +37729,9 @@ def _render_weekly_report_html(ctx: dict, mypage_url=None) -> str:
     gp = "".join(f'<p style="margin:0 0 8px;font-size:0.86rem;line-height:1.6;">{esc(p)}</p>'
                  for p in c.get("growth_points", []))
     ev = esc(c.get("evaluation", ""))
+    if c.get("next_focus"):   # 🆕 案3: 来週の重点 (新しい AI コメントのときだけ)
+        ev += ('<br><span style="display:inline-block;margin-top:8px;font-weight:700;">▶ 来週の重点: </span>'
+               + esc(c.get("next_focus")))
 
     ranges = c["quiz"]["ranges"]
     ranges_s = " / ".join(esc(r) for r in ranges) if ranges else "この週の小テスト実施なし"

@@ -908,6 +908,24 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
 - **LINE 連携 CTA** (`#lineLinkSection`) は `/api/auth/me` の `line_linked === false` の生徒にだけ出る (LINE の userId は返さない)。
 - 回帰テスト: `scripts/health_check/test_student_ux_2026_09.py` (CI `server-tests.yml`)。
 
+## 🆕 Claude 5.5 世代と $200 クレジットの使い道 (2026-12-10 塾長決定「案1〜6」・本番は塾長の指示で出す)
+- **案1 モデルの置き換え**: サーバの Claude 呼び出しは古い名前 (sonnet-4-6 / opus-4-x / haiku-4-5) を送る前に 5.5 世代へ置き換える
+  (`_claude_modern_model`・`_call_anthropic_safe` の中)。5.5 は temperature / top_p / thinking の予算 / 前置き (prefill) を 400 で断るので
+  `_modern_claude_body` が外して `output_config.effort` を付ける (kind ごとの既定は `_CLAUDE_EFFORT_BY_KIND`・無ければ env `CLAUDE_DEFAULT_EFFORT`=medium)。
+  思考ブロックは `_strip_claude_thinking` が外す (呼び出し側は `content[0]["text"]` を読む)。拒否 (refusal)・本文なしは次の段へ降格。
+  前置きのある呼び出しは 4.x のまま。JSON が崩れたら `_claude_json_repair` (Haiku 5.5) で 1 回だけ直す。
+  戻すのは env `CLAUDE_MODERN_MODELS=0` → 再起動。★新しい呼び出しに temperature を書いても 5.5 には送られない (消える) ことに注意。
+  `_deadline_s` (降格込みの壁時計) と `_no_provider_fallback` (Gemini/OpenAI に落とさない) は内部の鍵。テスト `test_claude_modern_models.py`。
+- **案2 学習計画まわりを Claude 優先**: ギャップ分析・弱点プリント・カリキュラム生成・`/api/ai/call` の gemini-* 指定・塾長の下書き・SNS 投稿は
+  Sonnet 5.5 が先・駄目なら Gemini (env `AI_PLANNING_CLAUDE_FIRST=0` で従来の Gemini 先・呼ぶたびに読む)。待ち時間の枠は下の節と同じ。
+  テスト `test_gap_analyze_fallback.py` の [14] (既存の [1]〜[11] は env 0 で従来の順を見る)。
+- **案3 週次レポートの AI コメント**: 日曜 16:00 JST (`WEEKLY_AI_COMMENT_HOUR_JST`) に Opus 5.5 + Batch API (半額) で全員分を頼み、2 分ごとに結果を読む・
+  18:45 までに返らなければ取り消し → 従来の Haiku のコメント。**名前は AI に渡さない** (〔生徒〕さん と書かせ、送る直前に `_weekly_ai_fill_name`)。
+  材料に宿題・ドリル (本数と正答率)・弱点の上位 3 つ。`WEEKLY_REPORT_AI_MODE`: `review` (既定・確認モード = CEO「📨 週次AIコメント」で承認した週だけ使う・
+  返ってきたら塾長にメール) / `live` (承認なし) / `off`。生徒ごとの「× 従来のコメントにする」もある。置き場所は kv_settings の
+  `weekly_ai:<週の日曜>:batch|comments|review` (生徒の表を足していない = 削除・統合の 5 つの一覧は不要・8 週で消す)。
+  費用は `anthropic_usage_log` に Batch の半額で記録 (`_record_anthropic_usage(price_factor=0.5)`)。テスト `test_weekly_ai_comments.py`。
+
 ## 🤖 学習管理の AI (ai-generate・gap-analyze・弱点プリント) は Gemini → Sonnet に降格 (2026-10-19 塾長「ギャップ分析を直して」「弱点プリントも直して」)
 - マイページの「AI ギャップ分析」(`POST /api/curricula/{id}/gap-analyze`・ボタンと模試保存後の自動) は本番で 10-12〜10-18 に
   **5 回中 5 回 503** だった。gemini-2.5-flash を max_tokens 3500 で 1 回だけ呼び、**2.5 Flash は考える分も出力の枠から使う**ので

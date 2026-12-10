@@ -523,6 +523,7 @@
           <h3>👨‍🎓 生徒・学習</h3>
           <div class="tb-buttons">
             <button type="button" class="tb-btn hub-btn" data-hub-target="classBriefSection" data-hub-label="🗓 今日の授業ブリーフ (未提出・前回の授業から出した人・誤答の多い3問)" title="授業の前に 1 分: クラスごとの未提出・前回の授業から出した人・誤答の多い 3 問 (📺 で問題だけを画面共有)"><span class="tb-icon">🗓</span><span class="tb-label">今日の授業</span></button>
+            <button type="button" class="tb-btn hub-btn" data-hub-target="weeklyAiSection" data-hub-label="📨 週次レポートの AI コメント (確認)" title="日曜 16 時に Opus 5.5 が作る保護者向けコメントを読んで、19 時の送信の前に承認します"><span class="tb-icon">📨</span><span class="tb-label">週次AIコメント</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="rosterSection" data-hub-label="📋 生徒ロスター (課金状況)"><span class="tb-icon">📋</span><span class="tb-label">生徒ロスター</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weaknessHeatmapSection" data-hub-label="🎯 全生徒弱点ヒートマップ"><span class="tb-icon">🎯</span><span class="tb-label">弱点ヒートマップ</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="homeworkStatusSection" data-hub-label="📚 宿題 実施状況"><span class="tb-icon">📚</span><span class="tb-label">宿題状況</span></button>
@@ -601,6 +602,25 @@
       </div>
       <div id="cbResult"><div style="color:#71717a;font-size:0.8rem;">「今日」か「明日」を押すと読み込みます。</div></div>
       <div id="cbShare" role="dialog" aria-modal="true" aria-label="問題だけ表示" tabindex="-1" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:100000;background:#0b1120;color:#f8fafc;overflow:auto;"></div>
+    </section>
+
+    <!-- 📨 週次レポートの AI コメント (案3・2026-12-10 塾長決定): 確認モードの間は、ここで承認した週だけ新しいコメントで送る -->
+    <section id="weeklyAiSection" style="margin: 1.5rem 0; padding: 1.2rem; background: rgba(167,139,250,0.06); border: 1px solid rgba(167,139,250,0.32); border-radius: 14px;">
+      <h2 style="font-size:1.15rem;color:#c4b5fd;margin:0 0 0.6rem;">📨 週次レポートの AI コメント <span style="font-size:0.72rem;color:#94a3b8;font-weight:400;">(日曜 16 時に作成 → 19 時の送信の前に確認)</span></h2>
+      <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.8rem;">
+        <button type="button" onclick="waLoad()" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🔄 読み込む</button>
+        <button id="waApproveBtn" type="button" onclick="waAct('approve')" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.35rem 0.85rem;border-radius:8px;font-size:0.8rem;font-weight:800;cursor:pointer;">✅ 承認 (新しいコメントで送る)</button>
+        <button id="waUnapproveBtn" type="button" onclick="waAct('unapprove')" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">↩️ 承認を取り消す</button>
+        <button type="button" onclick="waAct('collect')" title="日曜 16 時に頼んだ結果を今すぐ読みます (自動でも 2 分ごとに読みます)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">📥 結果を読む</button>
+        <button type="button" onclick="waAct('prepare')" title="16 時を待たずに今すぐ頼みます (同じ週に頼み済みなら何もしません)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🛠 今すぐ作る</button>
+        <span id="waMsg" style="font-size:0.76rem;"></span>
+      </div>
+      <div style="font-size:0.74rem;color:#a1a1aa;line-height:1.65;margin-bottom:0.55rem;">
+        日曜 16 時に、今週の活動がある生徒の分を Opus 5.5 がまとめて作ります (名前は AI に渡していません。ここと送るメールでは名前を入れて表示します)。
+        <b style="color:#fcd34d;">確認モード</b>の間は、<b>19 時までに「承認」</b>を押した週だけ新しいコメントで送ります。押さなければ従来のコメントで送ります (レポートは止まりません)。
+        気になるコメントは「× 従来のコメントにする」でその生徒だけ外せます。数値は 16 時時点なので、送る時刻までに少し増えることがあります。
+      </div>
+      <div id="waResult"><div style="color:#71717a;font-size:0.8rem;">「🔄 読み込む」を押してください。</div></div>
     </section>
 
     <!-- 🎯 全生徒弱点ヒートマップ (2026-05-13 Task 3) - 教材作成優先度の意思決定支援 -->
@@ -16334,6 +16354,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     window.cbShareReveal = cbShareReveal;
     window.cbShareClose = cbShareClose;
     window.cbOpenFromCard = cbOpenFromCard;
+
     // 検査用 (test_class_brief.py が JS エンジンで描画を確かめる。画面の動作には使わない)
     window._cbTest = { render: _cbRender, shareHtml: _cbShareHtml, jstDay: _cbJstDay, dow: _cbDow, key: _cbKey, focusIn: _cbFocusIn,
       state: function () { return _cbShare; } };
@@ -16348,6 +16369,83 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       if (hb) hb.addEventListener('click', function () { return cbSetDay(0); });
     }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind); else bind();
+  })();
+  </script>
+  <script>
+  (function () {
+    // 📨 週次レポートの AI コメント (案3・2026-12-10)。読む・承認・生徒ごとに外す。名前は escape してから出す。
+    var WA_URL = '/api/admin/weekly-ai-comments';
+    var _waLast = null;
+    function _waE(v) {
+      return String(v == null ? '' : v).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+    function _waMsg(html) { var m = document.getElementById('waMsg'); if (m) m.innerHTML = html || ''; }
+    function _waRender(d) {
+      var out = document.getElementById('waResult');
+      if (!out) return;
+      var modeJa = { review: '確認モード (承認した週だけ新しいコメント)', live: '本番 (承認なしで新しいコメント)', off: '停止中 (従来のコメントだけ)' }[d.mode] || d.mode;
+      var b = d.batch || {};
+      var stJa = { submitted: '作成中', collected: 'できあがり', canceled: '時間切れで取り消し (従来のコメントで送ります)', failed: '頼めませんでした', empty: '対象の生徒なし' }[b.state] || 'まだ頼んでいません';
+      var appr = d.review && d.review.approved_at;
+      var head = '<div style="font-size:0.82rem;color:#e5e7eb;margin-bottom:0.6rem;line-height:1.7;">'
+        + '週: <b>' + _waE(d.week) + '</b> (日曜) ・ モード: <b>' + _waE(modeJa) + '</b><br>'
+        + '状態: <b>' + _waE(stJa) + '</b>' + (b.n ? ' ・ 頼んだ ' + _waE(b.n) + ' 件' : '') + (b.state === 'collected' ? ' ・ できた ' + _waE(b.ok || 0) + ' 件' + (b.bad ? ' (作れなかった ' + _waE(b.bad) + ' 件は従来のコメント)' : '') + (b.cost_usd != null ? ' ・ 費用 約 $' + _waE(b.cost_usd) : '') : '')
+        + '<br>' + (appr ? '<span style="color:#86efac;font-weight:800;">✅ 承認済み</span>' : (d.mode === 'review' ? '<span style="color:#fcd34d;font-weight:800;">⏳ まだ承認していません (承認しなければ従来のコメントで送ります)</span>' : ''))
+        + '</div>';
+      var rows = (d.items || []).map(function (it) {
+        var bs = it.basis || {};
+        var gp = (it.growth_points || []).map(function (g) { return '<li style="margin:0 0 4px;">' + _waE(g) + '</li>'; }).join('');
+        return '<div style="border:1px solid ' + (it.rejected ? '#7f1d1d' : '#334155') + ';border-radius:10px;padding:0.7rem 0.85rem;margin-bottom:0.55rem;background:' + (it.rejected ? 'rgba(127,29,29,0.12)' : 'rgba(15,23,42,0.5)') + ';">'
+          + '<div style="display:flex;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;align-items:center;">'
+          + '<div style="font-weight:800;color:#e9d5ff;">' + _waE(it.name || ('#' + it.student_id)) + ' <span style="color:#94a3b8;font-weight:400;font-size:0.76rem;">' + _waE(it.grade) + ' ・ 約' + _waE(bs.hours != null ? bs.hours : '—') + '時間 ・ ' + _waE(bs.problems != null ? bs.problems : '—') + '問 ・ 正答率 ' + _waE(bs.accuracy != null ? bs.accuracy : '—') + '%</span></div>'
+          + (it.rejected
+              ? '<button type="button" onclick="waAct(\'unreject\',' + Number(it.student_id) + ')" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">↩️ 新しいコメントに戻す</button>'
+              : '<button type="button" onclick="waAct(\'reject\',' + Number(it.student_id) + ')" style="background:rgba(239,68,68,0.12);color:#fecaca;border:1px solid rgba(239,68,68,0.45);padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">× 従来のコメントにする</button>')
+          + '</div>'
+          + '<ul style="margin:0.45rem 0 0.3rem 1.1rem;padding:0;font-size:0.82rem;color:#e5e7eb;line-height:1.6;">' + gp + '</ul>'
+          + '<div style="font-size:0.82rem;color:#e5e7eb;line-height:1.6;">' + _waE(it.evaluation) + '</div>'
+          + (it.next_focus ? '<div style="font-size:0.82rem;color:#fde68a;line-height:1.6;margin-top:0.3rem;">▶ 来週の重点: ' + _waE(it.next_focus) + '</div>' : '')
+          + '</div>';
+      }).join('');
+      out.innerHTML = head + (rows || '<div style="color:#71717a;font-size:0.8rem;">まだコメントがありません (日曜 16 時に作ります)。</div>');
+    }
+    async function waLoad() {
+      if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') { _waMsg('<span style="color:#fca5a5;">ログインしてから開いてください</span>'); return; }
+      _waMsg('<span style="color:#94a3b8;">⏳ 読み込み中…</span>');
+      try {
+        var res = await window.AdminAuth.fetch(WA_URL);
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok || !d || !d.version) {
+          _waMsg('<span style="color:#fbbf24;">' + (res.status === 404 || res.status === 405 || (d && !d.version) ? 'サーバの反映待ちです' : _waE((d && d.detail) || ('読み込めませんでした (' + res.status + ')'))) + '</span>');
+          return;
+        }
+        _waLast = d; _waRender(d); _waMsg('');
+      } catch (e) { _waMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+    }
+    async function waAct(action, sid) {
+      if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') return;
+      if (action === 'approve' && !confirm('今週の週次レポートを、新しい AI コメントで全員に送ります (× を付けた生徒は従来のコメント)。よろしいですか？')) return;
+      if (action === 'prepare' && !confirm('今週の AI コメントを今すぐ頼みます (同じ週に頼み済みなら何もしません)。よろしいですか？')) return;
+      _waMsg('<span style="color:#94a3b8;">⏳ 送信中…</span>');
+      try {
+        var body = { action: action };
+        if (sid != null) body.student_id = sid;
+        var res = await window.AdminAuth.fetch(WA_URL + '/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok) { _waMsg('<span style="color:#fca5a5;">' + _waE((d && d.detail) || ('失敗しました (' + res.status + ')')) + '</span>'); return; }
+        await waLoad();
+        if (action === 'collect' && d && d.state === 'in_progress') _waMsg('<span style="color:#94a3b8;">まだ作成中です (数分〜で終わります)</span>');
+        if (action === 'prepare' && d && d.state === 'exists') _waMsg('<span style="color:#94a3b8;">今週はもう頼んであります</span>');
+      } catch (e) { _waMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+    }
+    window.waLoad = waLoad;
+    window.waAct = waAct;
+    try {
+      var _waHub = document.querySelector('#ceoHubMenu [data-hub-target="weeklyAiSection"]');
+      if (_waHub) _waHub.addEventListener('click', function () { waLoad(); });
+    } catch (_) {}
   })();
   </script>
 </body>
