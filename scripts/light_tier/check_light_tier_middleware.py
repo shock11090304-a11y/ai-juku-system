@@ -335,15 +335,17 @@ if True:
                         json={"system": "s", "kind": "chat", "model": "claude-opus-4-7",
                               "messages": [{"role": "user", "content": "hi"}]},
                         headers=HG)
-        ok(r.status_code == 200 and _sent_models and all(m == main.LIGHT_AI_MODEL for m in _sent_models)
-           and not main.LIGHT_AI_MODEL.startswith("claude-opus"),
-           f"★light が Opus を指定 → {main.LIGHT_AI_MODEL} で送る (送ったモデル={_sent_models})")
+        # 2026-12-10: 古い名前は新しいモデルへ置き換えて送る (_claude_modern_model・env CLAUDE_MODERN_MODELS=0 で従来の名前)
+        _light_sent = getattr(main, "_claude_modern_model", lambda m: m)(main.LIGHT_AI_MODEL)
+        ok(r.status_code == 200 and _sent_models and all(m == _light_sent for m in _sent_models)
+           and not _light_sent.startswith("claude-opus"),
+           f"★light が Opus を指定 → {_light_sent} で送る (送ったモデル={_sent_models})")
         # サーバ側の呼び出し (_call_anthropic_safe に student_id を渡す経路) でも同じ
         _sent_models.clear()
         main._call_anthropic_safe({"model": "claude-opus-4-7", "max_tokens": 100, "system": "s",
                                    "messages": [{"role": "user", "content": "hi"}]},
                                   kind="chat", student_id=G, skip_light=True)
-        ok(_sent_models and _sent_models[0] == main.LIGHT_AI_MODEL,
+        ok(_sent_models and _sent_models[0] == _light_sent,
            f"★サーバ起点でも light は Opus を使わない (送ったモデル={_sent_models})")
 
         # (6) full の生徒は何回撃ってもカウンタ行が1つも増えない
@@ -356,7 +358,9 @@ if True:
                         json={"system": "s", "kind": "chat", "model": "claude-opus-4-7",
                               "messages": [{"role": "user", "content": "hi"}]},
                         headers=HF)
-        ok(r.status_code == 200 and _sent_models and _sent_models[0] == "claude-opus-4-7",
+        _full_sent = getattr(main, "_claude_modern_model", lambda m: m)("claude-opus-4-7")
+        ok(r.status_code == 200 and _sent_models and _sent_models[0] == _full_sent
+           and _full_sent.startswith("claude-opus"),
            f"★full は Opus のまま (送ったモデル={_sent_models})")
         for _ in range(3):
             client.post("/api/ai/call",

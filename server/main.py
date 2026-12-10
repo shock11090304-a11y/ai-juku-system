@@ -14211,6 +14211,13 @@ _AI_CIRCUIT_BREAKER = {"credit_low_until": 0.0, "last_error": None}
 #   (例: opus-4-8 を opus-4 より先に置かないと旧 Opus 4 価格 15/75 で誤課金計上される)
 # 不明 model は claude-sonnet 価格で fallback
 ANTHROPIC_PRICES_USD_PER_MTOK = {
+    # 🆕 新世代 (2026-12-10 claude-api の価格表 11/3 版で照合)。cache_read は入力の 1 割ではなく表の値。
+    #   ★5-5 を 5 より先に置く (prefix match)。Haiku 5.5 は 10 万トークン以下の単価 (それ以上は 5 倍)。
+    "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20},
+    "claude-opus-5": {"input": 5.0, "output": 25.0},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
+    "claude-sonnet-5": {"input": 2.0, "output": 10.0},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50},
     # Opus 4.5 以降は $5/$25 (旧表の 15/75 は Opus 4.1 世代の価格で 3x 過大計上だった → 2026-07-20 修正)
     "claude-opus-4-8": {"input": 5.0, "output": 25.0},
     "claude-opus-4-7": {"input": 5.0, "output": 25.0},
@@ -14244,7 +14251,7 @@ def _estimate_anthropic_cost_usd(model: str, input_tokens: int, output_tokens: i
     return (
         input_tokens * prices["input"]
         + cache_creation_tokens * prices["input"] * 1.25
-        + cache_read_tokens * prices["input"] * 0.10
+        + cache_read_tokens * prices.get("cache_read", prices["input"] * 0.10)
         + output_tokens * prices["output"]
     ) / 1_000_000.0
 
@@ -14402,6 +14409,10 @@ def _send_payment_failed_dunning_email(student_id: int, student_name: str, to_em
 
 def _anthropic_max_tokens_cap(model: str, requested: int) -> int:
     """モデルごとの安全な max_tokens 上限。降格時に元の値が大きすぎる場合 clamp。"""
+    if _is_modern_claude(model):
+        # 新世代は考える分も max_tokens の中で使う → 頼まれた量に考える分を足す (_modern_claude_body)。
+        #   非ストリーミングなので 32000 で止める (それ以上は応答待ちが長すぎる)。
+        return min(requested, 32000)
     if model.startswith("claude-opus-4-7"):
         return min(requested, 24000)
     if model.startswith("claude-sonnet-4"):
@@ -14409,6 +14420,123 @@ def _anthropic_max_tokens_cap(model: str, requested: int) -> int:
     if model.startswith("claude-haiku-4"):
         return min(requested, 8000)
     return min(requested, 8000)
+
+
+# 🆕 [2026-12-10 塾長決定「案1」] Claude の新世代 (Opus 5.5 / Sonnet 5.5 / Haiku 5.5) への入れかえ。
+#   新世代は旧世代より安く (Sonnet 3割・Opus 2割・Haiku 9割引き)、賢い。コードや画面 (app.js 等) が送ってくる
+#   旧い名前 (claude-sonnet-4-6 / claude-opus-4-7 / claude-haiku-4-5 …) は _call_anthropic_safe の入口で読み替える。
+#   ★戻すときは Railway の env CLAUDE_MODERN_MODELS=0 (呼ぶたびに読む = 再起動不要)。
+#   新世代の違い (claude-api の公式資料どおり):
+#     - 考える (adaptive thinking) は止められない。考えた分も出力として課金され、max_tokens の中で使う。
+#       深さは output_config.effort (low/medium/high) で決める。thinking ブロックは応答から外して返す。
+#     - temperature / top_p / top_k を送ると 400 (既定値以外)。→ 外す。
+#     - 最後が assistant の「書き出し指定」(prefill) は 400 → その要求は旧世代だけで答える。
+#     - 「安全のため答えない」(stop_reason=refusal・HTTP 200) がある → 次のモデルへ降格。
+_MODERN_CLAUDE_RE = re.compile(r"^claude-(?:(?:opus|sonnet|haiku)-5|fable-|mythos-)")
+_OLD_CLAUDE_RE = re.compile(r"^claude-(opus|sonnet|haiku)-[34](?:$|[-.])")
+_MODERN_CLAUDE_FOR = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# kind ごとの考える深さ (書いていない kind は medium)。会話・短い文は low、採点・計画は high。
+_CLAUDE_EFFORT_BY_KIND = {
+    "call_chat": "low", "chat": "low", "proxy_messages": "medium",
+    "weekly_report_comment": "low", "daily_sns": "low", "trial_rescue": "low",
+    "recommend_next_advice": "low", "admin_reply_draft": "low", "admin_broadcast_draft": "low",
+    "wolfram_extract": "low", "wolfram_judge": "low",
+}
+
+
+def _claude_modern_enabled() -> bool:
+    return os.getenv("CLAUDE_MODERN_MODELS", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _is_modern_claude(model) -> bool:
+    return bool(_MODERN_CLAUDE_RE.match(str(model or "")))
+
+
+def _claude_modern_model(model):
+    """旧世代の Claude の名前を新世代に読み替える。新世代・知らない名前・スイッチ OFF はそのまま。"""
+    if not _claude_modern_enabled():
+        return model
+    m = _OLD_CLAUDE_RE.match(str(model or ""))
+    if not m:
+        return model
+    return _MODERN_CLAUDE_FOR[m.group(1)]
+
+
+def _claude_has_prefill(body: dict) -> bool:
+    msgs = (body or {}).get("messages") or []
+    return bool(msgs) and isinstance(msgs[-1], dict) and msgs[-1].get("role") == "assistant"
+
+
+def _claude_fallback_chain(requested_model: str, body: dict) -> list:
+    """降格の順。新世代: 頼んだモデル → Sonnet 5.5 → Sonnet 4.6 (安全判定の仕組みが別なので refusal の受け皿) → Haiku 5.5。
+    スイッチ OFF は従来どおり 頼んだモデル → Sonnet 4.6 → Haiku 4.5。prefill の要求は旧世代だけ。"""
+    if not _claude_modern_enabled():
+        return [requested_model, "claude-sonnet-4-6", "claude-haiku-4-5"]
+    if _claude_has_prefill(body):
+        old = requested_model if not _is_modern_claude(requested_model) else "claude-sonnet-4-6"
+        if old.startswith("claude-opus") and _is_modern_claude(requested_model):
+            old = "claude-opus-4-7"
+        return [old, "claude-sonnet-4-6", "claude-haiku-4-5"]
+    return [requested_model, "claude-sonnet-5-5", "claude-sonnet-4-6", "claude-haiku-5-5"]
+
+
+def _claude_effort_for(body: dict, kind) -> str:
+    """呼び出し側の指定 (output_config.effort か内部キー _effort) → kind の既定 → env CLAUDE_DEFAULT_EFFORT (medium)。"""
+    for v in ((body.get("output_config") or {}).get("effort") if isinstance(body.get("output_config"), dict) else None,
+              body.get("_effort")):
+        if isinstance(v, str) and v in _CLAUDE_EFFORTS:
+            return v
+    th = body.get("thinking")
+    if isinstance(th, dict) and th.get("type") == "enabled":
+        # 旧形式 (budget_tokens) で「考えて」と頼んできた呼び出し: 予算を深さに読み替える (/api/ai/call と同じ区切り)
+        try:
+            bt = int(th.get("budget_tokens") or 4000)
+        except (TypeError, ValueError):
+            bt = 4000
+        return "high" if bt >= 4000 else ("medium" if bt >= 1500 else "low")
+    k = str(kind or "")
+    if k in _CLAUDE_EFFORT_BY_KIND:
+        return _CLAUDE_EFFORT_BY_KIND[k]
+    d = os.getenv("CLAUDE_DEFAULT_EFFORT", "medium").strip().lower()
+    return d if d in _CLAUDE_EFFORTS else "medium"
+
+
+def _modern_claude_body(tier_body: dict, body: dict, kind) -> None:
+    """新世代へ送る body を組み直す (tier_body をその場で書き換える・元の body は触らない)。"""
+    for k in ("temperature", "top_p", "top_k", "thinking"):
+        tier_body.pop(k, None)
+    effort = _claude_effort_for(body, kind)
+    oc = dict(body.get("output_config") or {}) if isinstance(body.get("output_config"), dict) else {}
+    oc["effort"] = effort
+    tier_body["output_config"] = oc
+    # 考える分は max_tokens の中で使う → 頼まれた本文の量に考える分を足す (使った分だけ課金・枠は上限)。
+    try:
+        want = int(body.get("max_tokens") or 4000)
+    except (TypeError, ValueError):
+        want = 4000
+    room = {"low": 2000, "medium": 4000, "high": 8000}.get(effort, 12000)
+    tier_body["max_tokens"] = _anthropic_max_tokens_cap(tier_body["model"], want + room)
+
+
+def _strip_claude_thinking(data: dict, modern: bool = True):
+    """応答から thinking ブロックを外す。答えられなかったら理由 ('refusal' / 'empty') を返す。正常なら None。
+    旧世代 (modern=False) は thinking を外すだけで、今までどおり中身を見ずに返す。"""
+    if not isinstance(data, dict):
+        return None
+    content = data.get("content")
+    if isinstance(content, list):
+        data["content"] = [b for b in content
+                           if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
+    if not modern:
+        return None
+    if data.get("stop_reason") == "refusal":
+        return "refusal"
+    blocks = data.get("content") or []
+    if not any(isinstance(b, dict) and ((b.get("type") == "text" and str(b.get("text") or "").strip())
+                                        or b.get("type") == "tool_use") for b in blocks):
+        return "empty"
+    return None
 
 
 def _apply_prompt_cache(tier_body: dict) -> None:
@@ -15288,6 +15416,9 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
     # 💴 AI学習アプリ (light) は Opus を使わない。サーバ起点のバッチ (skip_light) でも同じ
     #   (回数は数えないが、原価は同じようにかかるため)。Opus 専用の項目は下の tier ごとの組み直しで外れる。
     requested_model = _light_model_for(student_id, requested_model)
+    # 🆕 [2026-12-10 塾長決定「案1」] 旧世代 (4.x) の名前は新世代 (5.5) に読み替える (CLAUDE_MODERN_MODELS=0 で戻す)。
+    #   ★light の置き換えの**後**に読み替える (light の Sonnet 4.6 → Sonnet 5.5)。
+    requested_model = _claude_modern_model(requested_model)
     # ⏱ per-call timeout (2026-07-20): 非ストリーミングなので応答は生成完了まで届かない。
     # 長文生成 (curriculum の 12k tokens 級 JSON 等) は 180s では生成途中に socket timeout →
     # リトライ 3 連 (input 3 重課金) → 降格の悪循環になるため、caller が "_timeout_s" で延長できる。
@@ -15297,10 +15428,19 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
         req_timeout_s = max(60, min(600, int(body.get("_timeout_s") or 180)))
     except Exception:
         req_timeout_s = 180
+    # ⏱ 🆕 [2026-12-10 案1・案2 で使う] "_deadline_s" = この関数全体 (降格・リトライ込み) の壁時計の上限。過ぎたら Anthropic の残りの
+    #   tier を試さない。"_no_provider_fallback" = Anthropic が全部駄目でも Gemini / OpenAI に回さず 503 (呼び出し側が
+    #   自分で Gemini に回すとき = Claude 優先の _gemini_then_sonnet_json)。どちらも API には送らない内部キー。
+    try:
+        _deadline_s = float(body.get("_deadline_s") or 0)
+    except (TypeError, ValueError):
+        _deadline_s = 0.0
+    _deadline_at = (_t.time() + _deadline_s) if _deadline_s > 0 else None
+    _no_provider_fallback = bool(body.get("_no_provider_fallback"))
     # フォールバック chain: 重複除去
     chain = []
     seen = set()
-    for m in (requested_model, "claude-sonnet-4-6", "claude-haiku-4-5"):
+    for m in _claude_fallback_chain(requested_model, body):
         if m not in seen:
             seen.add(m)
             chain.append(m)
@@ -15312,11 +15452,22 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
         # tier ごとに body を再構築 (Opus 4.7 専用パラメータは降格時に外す)
         tier_body = dict(body)
         tier_body.pop("_timeout_s", None)  # 内部キー: API に送らない
+        tier_body.pop("_timeout_cap_s", None)  # 内部キー (Gemini 用): API に送らない
+        tier_body.pop("_effort", None)  # 内部キー: 下の新世代の組み立てで使う
+        tier_body.pop("_deadline_s", None)  # 内部キー
+        tier_body.pop("_no_provider_fallback", None)  # 内部キー
+        if _deadline_at is not None and _t.time() >= _deadline_at:
+            last_error_code = last_error_code or "deadline"
+            log.warning(f"[AI failsafe] deadline {_deadline_s:.0f}s reached before {model} (kind={kind})")
+            break
         tier_body["model"] = model
         tier_body["max_tokens"] = _anthropic_max_tokens_cap(model, int(body.get("max_tokens") or 4000))
         # 💰 prompt caching: Anthropic 送信分のみ system を cache 化 (fallback 用の body は不変)
         _apply_prompt_cache(tier_body)
-        if not model.startswith("claude-opus-4-7"):
+        if _is_modern_claude(model):
+            # 🆕 新世代: 考える分 (adaptive) は止められない・temperature 等は 400・effort は output_config で
+            _modern_claude_body(tier_body, body, kind)
+        elif not model.startswith("claude-opus-4-7"):
             tier_body.pop("thinking", None)
             tier_body.pop("output_config", None)
             # temperature は Sonnet/Haiku でもデフォ削除 (caller が明示してきた場合のみ残す想定だが
@@ -15334,8 +15485,36 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                     },
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=req_timeout_s) as resp:
+                _this_timeout = req_timeout_s
+                if _deadline_at is not None:
+                    _left = _deadline_at - _t.time()
+                    if _left < 5:
+                        last_error_code = last_error_code or "deadline"
+                        break
+                    _this_timeout = max(5, min(req_timeout_s, int(_left)))
+                with urllib.request.urlopen(req, timeout=_this_timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
+                    # 🆕 新世代: 考えた中身 (thinking) を外す (呼び出し側は content[0]["text"] を読む)。
+                    #   「安全のため答えない」(refusal) と、考えるだけで枠を使い切って本文が無いときは次の tier へ。
+                    _bad = _strip_claude_thinking(data, modern=_is_modern_claude(model))
+                    if _bad:
+                        usage_obj = data.get("usage") or {}
+                        try:
+                            _record_anthropic_usage(
+                                model, int(usage_obj.get("input_tokens") or 0), int(usage_obj.get("output_tokens") or 0),
+                                cache_creation_tokens=int(usage_obj.get("cache_creation_input_tokens") or 0),
+                                cache_read_tokens=int(usage_obj.get("cache_read_input_tokens") or 0),
+                                kind=kind, student_id=student_id)
+                        except Exception:
+                            pass
+                        last_error_code = _bad
+                        last_error_body = str((data.get("stop_details") or {}).get("category") or "")[:100]
+                        log.warning(f"[AI failsafe] {model} returned {_bad} (kind={kind}), advancing to next tier")
+                        _record_ai_critical_event("ai_modern_" + _bad, {
+                            "model": model, "kind": kind, "student_id": student_id,
+                            "category": last_error_body,
+                        })
+                        break
                     if tier_idx > 0 or attempt > 0:
                         log.warning(
                             f"[AI failsafe] succeeded with {model} (tier {tier_idx}, attempt {attempt + 1}) "
@@ -15384,7 +15563,7 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                     log.error(f"[AI failsafe] CREDIT LOW detected: {err_body[:200]}")
                     # credit 不足は他 Anthropic モデルでも同じアカウントなので無駄。
                     # ただし Gemini は別プロバイダなので Tier 4 fallback に流す (2026-05-06 塾長指示)
-                    if GEMINI_API_KEY:
+                    if GEMINI_API_KEY and not _no_provider_fallback:
                         try:
                             log.warning(f"[AI failsafe] credit_low → Gemini Tier 4 即時 fallback (kind={kind})")
                             gdata = _call_gemini(body, kind=kind)
@@ -15400,7 +15579,7 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                             log.error(f"[AI failsafe] credit_low → Gemini も失敗: {type(ge).__name__}: {str(ge)[:200]}")
                             # Gemini も落ちたら Tier 5 (OpenAI) に流す (2026-05-10 塾長指示)
                     # Tier 5: OpenAI 最終 fallback (credit_low + Gemini 全滅でもまだ動く)
-                    if OPENAI_API_KEY:
+                    if OPENAI_API_KEY and not _no_provider_fallback:
                         try:
                             log.warning(f"[AI failsafe] credit_low → OpenAI Tier 5 即時 fallback (kind={kind})")
                             odata = _call_openai(body, kind=kind)
@@ -15443,6 +15622,11 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                     continue
                 log.warning(f"[AI failsafe] {model} exhausted retries on network error, advancing to next tier")
                 break
+
+    if _no_provider_fallback:
+        # 呼び出し側が自分で Gemini に回す (Claude 優先の経路)。ここでは他社に回さない。
+        log.warning(f"[AI failsafe] Anthropic failed (kind={kind}, last={last_error_code}); caller handles fallback")
+        raise HTTPException(status_code=503, detail=f"AI temporarily unavailable. Last error: {last_error_code}")
 
     # Tier 4: Gemini fallback (Anthropic 完全障害でも止まらない設計)
     # AI never-fail 原則 (memory: feedback_ai_never_fail.md): Anthropic 全停止時も
@@ -37952,7 +38136,7 @@ def _generate_personalized_followup(student: dict) -> dict:
 }}"""
             data = _call_ai_safe(
                 {
-                    "model": "claude-sonnet-4-6-20251022",
+                    "model": "claude-sonnet-4-6",  # 2026-12-10: 存在しない日付つきの名前を直した (毎回失敗して降格していた)
                     "max_tokens": 800,  # 日本語多バイト + JSON wrapper の truncate リスク回避 (3視点 review 推奨)
                     "system": system,
                     "messages": [{"role": "user", "content": user_msg}],
@@ -70571,6 +70755,35 @@ def _ai_reply_json_dict(data) -> Optional[dict]:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _claude_json_repair(data, *, kind: str, student_id=None) -> Optional[dict]:
+    """🆕 [2026-12-10 案1] Claude の JSON が 1 か所だけ壊れている (文字列の中の " など) ときの直し。
+    Gemini は JSON を強制できるが Claude の通常の応答は強制されないため、10 回に 1 回ほど読めないことがあった (実測)。
+    Haiku 5.5 (安い) に「中身は変えずに JSON として正しく」だけ頼む。直せなければ None。生徒の名前は入っていない
+    (直すのは AI 自身の出力だけ)。ライトの回数は数えない (skip_light)。"""
+    try:
+        text = "".join(c.get("text", "") for c in ((data or {}).get("content") or []) if isinstance(c, dict)).strip()
+    except Exception:
+        return None
+    if not text or len(text) > 60000:
+        return None
+    try:
+        fixed = _call_anthropic_safe({
+            "model": "claude-haiku-5-5",
+            "max_tokens": min(32000, max(2000, len(text))),
+            "system": ("あなたは JSON の修理係です。渡された文字列を、内容を一切変えずに、JSON として正しい 1 つのオブジェクトに"
+                       "直して返してください。文字列の中の \" のエスケープ・末尾のカンマ・閉じ忘れの括弧だけを直します。"
+                       "前置き・説明・```は書かず、JSON だけを出力します。"),
+            "messages": [{"role": "user", "content": text}],
+            "_effort": "low",
+            "_deadline_s": 60,
+            "_no_provider_fallback": True,
+        }, kind=f"{kind}_json_repair", student_id=student_id, skip_light=True)
+    except Exception as _e:
+        log.warning(f"[JSON repair] failed ({kind}): {type(_e).__name__}: {str(_e)[:120]}")
+        return None
+    return _ai_reply_json_dict(fixed)
+
+
 def _gemini_then_sonnet_json(*, system: str, user: str, kind: str, student_id: int, ok=None,
                              gemini_max_tokens: int = 16000, gemini_temperature: float = 0.3,
                              gemini_timeout_cap_s: int = 75,
@@ -70628,6 +70841,8 @@ def _gemini_then_sonnet_json(*, system: str, user: str, kind: str, student_id: i
         log.error(f"[{log_tag}] failed: Gemini ({gemini_err or '未構成'}) / Sonnet {type(_ae).__name__}: {str(_ae)[:200]}")
         raise HTTPException(status_code=503, detail="2 つの AI とも応答できませんでした。少し時間をおいてもう一度お試しください。")
     parsed = _ai_reply_json_dict(data)
+    if parsed is None and _is_modern_claude(str(data.get("_actual_model") or "")):
+        parsed = _claude_json_repair(data, kind=kind, student_id=student_id)
     if parsed is None or not check(parsed):
         log.error(f"[{log_tag}] failed: Gemini ({gemini_err or '未構成'}) / Sonnet の出力 JSON 解析失敗")
         raise HTTPException(status_code=503, detail="AI 出力 JSON 解析失敗。少し時間をおいてもう一度お試しください。")
@@ -74815,28 +75030,34 @@ def ai_generate_curriculum(payload: CurriculumAiGenRequest, request: Request, au
     # Gemini → Sonnet 4.6 fallback 経路
     data = None
     fallback_used = False
-    try:
-        data = _call_gemini(body, model="gemini-2.5-flash", kind="curriculum_gen")
-    except Exception as _ge:
-        log.warning(f"[Curriculum] Gemini failed: {type(_ge).__name__}: {str(_ge)[:200]} - falling back to Sonnet 4.6")
-        fallback_used = True
-        # Sonnet 4.6 fallback (Anthropic safe で 3 段モデル降格 + リトライ)
+    if data is None:
         try:
-            anthropic_body = {
-                "model": "claude-sonnet-4-6",  # Sonnet 4.6 alias (_call_anthropic_safe が 3 段降格 + リトライ実装)
-                "max_tokens": 16000,
-                "system": sys_prompt,
-                "messages": [{"role": "user", "content": user_prompt}],
-                "temperature": 0.3,
-            }
-            data = _call_anthropic_safe(anthropic_body, kind="curriculum_gen_fallback")
-        except Exception as _ae:
-            log.error(f"[Curriculum] Sonnet fallback also failed: {type(_ae).__name__}: {str(_ae)[:200]}")
-            raise HTTPException(status_code=503, detail=f"AI 生成失敗 (Gemini + Sonnet 両方): {str(_ae)[:120]}。少し時間をおいて再試行してください。")
+            data = _call_gemini(body, model="gemini-2.5-flash", kind="curriculum_gen")
+        except Exception as _ge:
+            log.warning(f"[Curriculum] Gemini failed: {type(_ge).__name__}: {str(_ge)[:200]} - falling back to Sonnet 4.6")
+            fallback_used = True
+            # Sonnet 4.6 fallback (Anthropic safe で 3 段モデル降格 + リトライ)
+            try:
+                anthropic_body = {
+                    "model": "claude-sonnet-4-6",  # Sonnet 4.6 alias (_call_anthropic_safe が 3 段降格 + リトライ実装)
+                    "max_tokens": 16000,
+                    "system": sys_prompt,
+                    "messages": [{"role": "user", "content": user_prompt}],
+                    "temperature": 0.3,
+                }
+                data = _call_anthropic_safe(anthropic_body, kind="curriculum_gen_fallback")
+            except Exception as _ae:
+                log.error(f"[Curriculum] Sonnet fallback also failed: {type(_ae).__name__}: {str(_ae)[:200]}")
+                raise HTTPException(status_code=503, detail=f"AI 生成失敗 (Gemini + Sonnet 両方): {str(_ae)[:120]}。少し時間をおいて再試行してください。")
     try:
         text = "".join(c.get("text", "") for c in (data.get("content") or []) if isinstance(c, dict)).strip()
         if not text:
             raise HTTPException(status_code=503, detail="AI が空文字を返しました")
+        # 🆕 [2026-12-10 案1] Claude の JSON が読めないときは先に Haiku 5.5 で直す (Gemini と違い JSON を強制していない)
+        if _is_modern_claude(str(data.get("_actual_model") or "")) and _ai_reply_json_dict(data) is None:
+            _fixed = _claude_json_repair(data, kind="curriculum_gen")
+            if _fixed is not None:
+                text = json.dumps(_fixed, ensure_ascii=False)
         # JSON parse (強化版: 3 段階 fallback + log + エラー詳細化)
         cleaned = text.strip()
         # Stage 1: markdown fence 除去

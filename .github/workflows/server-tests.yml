@@ -526,6 +526,15 @@ jobs:
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_gap_analyze_fallback.py
 
+      # 🤖 新しい Claude (5.5 世代) への置き換え (2026-12-10)。古い名前 → 5.5・temperature/思考の予算を外して effort・
+      #   思考ブロックを外す・拒否 (refusal)/空の応答は次の段へ降格・前置き (prefill) のある呼び出しは 4.x のまま・
+      #   JSON が崩れたら Haiku 5.5 で 1 回だけ直す・料金表・存在しないモデル名を直す。CLAUDE_MODERN_MODELS=0 で従来どおり。
+      - name: 新しい Claude モデルへの置き換え 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_claude_modern_models.py
+
       # 📅 週次弱点プリントを塾生アプリのみ枠 (ai_disabled=1) に配らない (2026-10-12)。AI 体験中は配る (_ai_blocked_now と同じ)。
       #   従来は抽出 SQL が ai_disabled を見ず、LINE「今週の弱点プリントが届きました」→ mypage → class.html に戻されて見えなかった。
       - name: 週次弱点プリント AIなし枠の除外 回帰テスト
