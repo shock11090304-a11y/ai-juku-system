@@ -267,8 +267,24 @@ const MODEL_MAP = {
   parent:     { model: MODEL_PREMIUM,  thinking: false, budget: 0,    maxTokens: 2500 },  // 品質+速度
   prep:       { model: MODEL_PREMIUM,  thinking: false, budget: 0,    maxTokens: 2000 },
   speaking:   { model: MODEL_PREMIUM,  thinking: false, budget: 0,    maxTokens: 2500 },
-  vision:     { model: MODEL_STANDARD, thinking: false, budget: 0,    maxTokens: 2000 },  // 画像OCRは Sonnet
+  // 🆕 2026-12-10 塾長決定「案4」: 写真・PDF つきの質問は Opus (サーバが Opus 5.5 に置き換える)・考える深さは medium (budget 2000)。
+  //   ライト (AI学習アプリ) の生徒はサーバの _light_model_for が Sonnet に戻す (Opus は使わない)。
+  vision:     { model: MODEL_PREMIUM,  thinking: true,  budget: 2000, maxTokens: 2000 },
 };
+
+// 🆕 2026-12-10 塾長決定「案4」: 文字だけの質問でも、数学らしいもの (数式・数学の用語) は Opus で答える。
+//   それ以外の会話は今までどおり Sonnet (MODEL_MAP.chat)。迷う形 (化学の計算など) は Opus 側に倒れてよい (費用が少し増えるだけ)。
+const _AJ_MATH_WORDS = /(数学|数[IⅠ]A|数Ⅱ|数II|数Ⅲ|数III|数I(?!I)|数Ⅰ|数A(?![a-zA-Z])|数B(?![a-zA-Z])|数C(?![a-zA-Z])|微分|積分|導関数|関数|方程式|不等式|確率|期待値|ベクトル|数列|漸化式|三角比|三角関数|指数関数|対数|因数分解|平方完成|判別式|[二2]次関数|[二2]次方程式|[二2]次不等式|円周|接線|座標|証明せよ|示せ|整数問題|約数|倍数|極限|複素数|行列|順列|組合せ|組み合わせ|場合の数|相似|合同|比例|一次関数|連立)/;
+function _ajLooksMath(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (/\\\(|\\\[|\\frac|\\sqrt|\\int|\\sum|\\lim/.test(s)) return true;          // LaTeX
+  if (_AJ_MATH_WORDS.test(s)) return true;
+  if (/(^|[^a-zA-Z])(log|sin|cos|tan)(?![a-zA-Z])/i.test(s)) return true;   // sin30・log2 も (\b だと数字が続くと当たらない)
+  if (/[√∫Σπ≦≧≤≥≠]|[0-9a-zA-Z)]\s*[\^＾]\s*[0-9a-zA-Z(]/.test(s)) return true;                // 記号・べき
+  if (/[xyzａ-ｚ]\s*[=＝<>＜＞]|[=＝]\s*[0-9xyz]/i.test(s) && /[0-9０-９]/.test(s)) return true;   // 式
+  return false;
+}
 
 // 進行中のAIリクエスト管理（次の生成がトリガーされたら中断する）
 const inflightAbortControllers = new Map();  // kind → AbortController
@@ -3511,6 +3527,7 @@ async function sendChatMessage() {
 ${/数学|物理|化学|理科/.test(subject) ? `- 数式は LaTeX 記法で記述する（インライン \\( ... \\)、ディスプレイ \\[ ... \\]）。分数は \\dfrac、根号は \\sqrt、積分は \\int、総和は \\sum を用いる。全角記号（²・√・∫）やASCII混在（x^2, 1/2）は使わない
 - 【最重要・文字化け防止／厳守】不等号（≥ ≤ ≠ ≧ ≦ ≒ ≈ ＞ ＜）・分数・根号・指数・添字・ギリシャ文字・その他あらゆる数学記号は、日本語の文の途中に1つだけ書くときでも必ず \\( ... \\) で囲む。区切りの外に、生の Unicode 記号（≥ ≧ ≦ ≠ √ ∫ 等）や裸の LaTeX コマンド（\\geq \\dfrac 等）を1文字も出さない。例: ×「だから k≥3」 ×「だから k \\geq 3」 → ○「だから \\(k \\geq 3\\)」。数式・数直線・場合分けの式をコードフェンス（3連バッククォート）やインラインコード（バッククォート囲み）の中に入れない（KaTeX が描画できず生の文字列・等幅フォントで文字化けする）。コードフェンスは実際のプログラムコード専用
 - 数学の論述では、使う定理・公式の根拠を明示し、場合分けは漏れなく列挙する。証明問題では「示すべき命題」を冒頭で宣言する
+- 写真の問題・数学の計算問題に答えたときは、最後に「途中の式を自分でも確かめよう」と 1 行添える（写真の読み違い・計算の取り違えがありうるため）
 - 確率は独立性・復元/非復元を明記、整数は mod の法を明示、図形は座標・長さを文字で完全再現（画像依存禁止）
 - 生徒の学年「${student.grade || '未設定'}」の履修範囲を逸脱した道具（数Ⅲの極限・複素平面・ベクトル外積など）は、必要最小限に留め、使う際は一言断る
 - 【東大理系数学 採点ルーブリック】方針20%(立式・文字設定)／論証55%(同値変形・必要十分・定理の適用条件明示)／計算20%／結論5%。証明問題は①場合分け完全性②必要十分性③等号成立の3軸で加点。減点要因: 循環論法・範囲漏れ・\\(\\Leftrightarrow\\)と\\(\\Rightarrow\\)の混同・計算結果のみ記述（過程省略）
@@ -3595,7 +3612,9 @@ ${attached.length ? (attached.some(a => a.isPdf) ? '- 添付された PDF (問�
       ...state.chatHistory.slice(-8).map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content })),
       { role: 'user', content: text }
     ];
-    response = await callClaude(systemPrompt, text, { messages, kind: 'chat', maxTokens: 4000 });  // 2026-06-02: 1500→4000 (長い解説の途切れ対策・超過時は「続き」ボタン)
+    // 🆕 2026-12-10 案4: 数学らしい質問だけ Opus (考える深さ medium)。それ以外は MODEL_MAP.chat (Sonnet) のまま。
+    const _mathOpts = _ajLooksMath(text) ? { model: MODEL_PREMIUM, thinking: true, thinkingBudget: 2000 } : {};
+    response = await callClaude(systemPrompt, text, { messages, kind: 'chat', maxTokens: 4000, ..._mathOpts });  // 2026-06-02: 1500→4000 (長い解説の途切れ対策・超過時は「続き」ボタン)
   }
   } catch (e) {
     // 🚨 2026-08-07: ここに catch が無く、callClaude が throw すると (日次上限 429 の

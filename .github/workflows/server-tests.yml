@@ -542,6 +542,8 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_weekly_ai_comments.py
+      - name: AI チューターの写真・数学だけ Opus 5.5 回帰テスト
+        run: python3 scripts/health_check/test_tutor_opus_routing.py
 
       # 📅 週次弱点プリントを塾生アプリのみ枠 (ai_disabled=1) に配らない (2026-10-12)。AI 体験中は配る (_ai_blocked_now と同じ)。
       #   従来は抽出 SQL が ai_disabled を見ず、LINE「今週の弱点プリントが届きました」→ mypage → class.html に戻されて見えなかった。
