@@ -933,6 +933,13 @@ CEO の「📝 科目別 単元ドリル」が出題するプール。**問題�
   ★その週の 19:00 (JST) を過ぎたら承認・作り直しは 409 (平日に CEO を開くと前の日曜の控えを「送信済み」で見せる)。作り直したコメントは前の承認を外す。
   `WEEKLY_REPORT_AI_MODE` は起きるたびに読む (off ↔ review の切り替えに再起動は要らない)。時刻は `_weekly_ai_now` (テストが差し替える)。
   生徒本人も同じ本文を読むので、プロンプトでご家庭への依頼文・アプリの機能の勧誘を書かせない。
+- **案4 AI チューター**: 写真・PDF つきの質問 (app.js `MODEL_MAP.vision`) と、文字でも数学らしい質問 (`_ajLooksMath`) は Opus → サーバで Opus 5.5・effort medium。
+  それ以外の会話は Sonnet (5.5)。ライトの生徒は `_light_model_for` が Sonnet に戻す。答えの最後に「途中の式を自分でも確かめよう」。テスト `test_tutor_opus_routing.py`。
+  ★会話の指示文 (app.js) には今も生徒の名前が入っている (前からの作り・外すかは塾長の判断待ち)。
+- **案5 答案の添削**: app.js の添削タブ (`/api/ai/call` kind='essay') はサーバの `_essay_grade_two_pass` で Opus 5.5 が採点 → 自分で見直しの 2 回
+  (月の回数・ライトの回数は 1 回分・見直しが失敗/時間切れなら 1 回目)。点数は「AI の目安の点」と書かせ、本人の名前は「（名前）」に伏せる
+  (`_essay_mask_name`)。1 回目 150 秒・合計 270 秒まで (画面は Railway に直接送る)。1 枚 約 $0.2。env `ESSAY_GRADE_TWO_PASS=0` で従来の 1 回。
+  english-exam の採点 (Opus 4.7 → 案1 で 5.5)・模試の 5 視点採点 (multiview) は別のまま。テスト `test_essay_two_pass.py`。
 
 ## 🤖 学習管理の AI (ai-generate・gap-analyze・弱点プリント) は Gemini → Sonnet に降格 (2026-10-19 塾長「ギャップ分析を直して」「弱点プリントも直して」)
 - マイページの「AI ギャップ分析」(`POST /api/curricula/{id}/gap-analyze`・ボタンと模試保存後の自動) は本番で 10-12〜10-18 に

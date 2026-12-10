@@ -37244,8 +37244,8 @@ def _weekly_ai_week_key(now: Optional[datetime] = None) -> str:
     return (datetime.strptime(lo, "%Y-%m-%d %H:%M:%S") + timedelta(hours=9)).date().isoformat()
 
 
-def _weekly_ai_kv_load(week: str, part: str):
-    raw = _kv_get(f"weekly_ai:{week}:{part}")
+def _weekly_ai_kv_load(week: str, part: str, prefix: str = "weekly_ai"):
+    raw = _kv_get(f"{prefix}:{week}:{part}")
     if not raw:
         return {}
     try:
@@ -37255,13 +37255,13 @@ def _weekly_ai_kv_load(week: str, part: str):
         return {}
 
 
-def _weekly_ai_kv_strict(week: str, part: str) -> dict:
+def _weekly_ai_kv_strict(week: str, part: str, prefix: str = "weekly_ai") -> dict:
     """_weekly_ai_kv_load と同じだが、DB に聞けないときは例外 (「まだ無い」と取り違えない = 頼み直し・上書きをしない)。"""
     conn = db()
     try:
         c = conn.cursor()
         c.execute("CREATE TABLE IF NOT EXISTS kv_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
-        c.execute("SELECT value FROM kv_settings WHERE key = ?", (f"weekly_ai:{week}:{part}",))
+        c.execute("SELECT value FROM kv_settings WHERE key = ?", (f"{prefix}:{week}:{part}",))
         row = c.fetchone()
     finally:
         conn.close()
@@ -37289,11 +37289,11 @@ def _weekly_ai_sent_done(week: str, now: Optional[datetime] = None) -> bool:
     return now >= send_at
 
 
-def _weekly_ai_claim(week: str, force: bool) -> Optional[dict]:
+def _weekly_ai_claim(week: str, force: bool, prefix: str = "weekly_ai", part: str = "batch") -> Optional[dict]:
     """その週の Batch を頼む権利を取る (2 つのコンテナ・二度押しでも 1 つだけ)。取れたら None、取れなければ今の行。
     INSERT … ON CONFLICT DO NOTHING で取り、空・失敗・(force なら) 終わった週・15 分たった「頼んでいる途中」は
     読んだ値のままのときだけ上書きする。DB に聞けなければ例外 (頼まない)。"""
-    key = f"weekly_ai:{week}:batch"
+    key = f"{prefix}:{week}:{part}"
     mine = json.dumps({"id": None, "state": "submitting", "at": _utc_naive_iso()}, ensure_ascii=False)
     conn = db()
     try:
@@ -37329,9 +37329,9 @@ def _weekly_ai_claim(week: str, force: bool) -> Optional[dict]:
         conn.close()
 
 
-def _weekly_ai_kv_save(week: str, part: str, value: dict) -> bool:
+def _weekly_ai_kv_save(week: str, part: str, value: dict, prefix: str = "weekly_ai") -> bool:
     _WEEKLY_AI_CACHE["at"] = 0.0
-    return _kv_set(f"weekly_ai:{week}:{part}", json.dumps(value, ensure_ascii=False, default=str))
+    return _kv_set(f"{prefix}:{week}:{part}", json.dumps(value, ensure_ascii=False, default=str))
 
 
 def _weekly_ai_extra(sid: int, since_txt: str) -> dict:
@@ -41009,6 +41009,119 @@ def weekly_reports_send_one(payload: dict, request: Request, x_stats_token: str 
 # Routes: AI Proxy（塾長のAPIキーで全顧客のAI呼び出しを代理）
 # 顧客は自分でAPIキーを設定不要。月謝に含まれるシームレスなUX。
 # ==========================================================================
+# ✏️ [2026-12-10 塾長決定「案5」] 英作文・和訳・要約の答案 (写真も) の添削を Opus 5.5 で 2 回 (採点 → 自分で見直し)。
+#   画面 (app.js の添削タブ) は今までどおり /api/ai/call に kind='essay' で送る = 認証・月の回数・画像の枚数の上限はそのまま。
+#   ライト (AI学習アプリ) の生徒は _light_model_for が Sonnet に替える。回数は 1 回の添削で 1 回だけ (見直しは skip_light)。
+#   点数は「AI の目安の点」と書かせ、写真に写った名前・学校名は答えに書かせない (サーバでも本人の名前を伏せる)。
+#   env ESSAY_GRADE_TWO_PASS=0 で従来の 1 回 (画面が選んだモデル) に戻す (呼ぶたびに読む)。
+ESSAY_GRADE_MODEL = "claude-opus-5-5"
+_ESSAY_SYSTEM_ADDENDUM = (
+    "\n\n【必ず守ること】\n"
+    "- 得点は「AI の目安の点」として書き、入試本番の点数・合否として断言しない。\n"
+    "- 写真に名前・学校名・受験番号が写っていても、答え (読み取った答案を含む) には書かない (「（名前）」と置く)。\n"
+    "- 読み取れない文字は推測で補わず [判読不能] と書く。正しい表現を誤りとしない (迷う指摘は「より自然な言い方」として示す)。\n"
+    "- 行頭の「>」(引用) は使わない (画面で記号のまま出るため)。読み取った答案はそのまま行で書く。"
+)
+_ESSAY_REVIEW_PROMPT = (
+    "上の添削を、問題と答案 (画像があれば画像も) と照らしてもう一度見直してください。確かめること:\n"
+    "1. 答案の読み取りの誤り (書いていない語を足していないか・読み落としがないか)\n"
+    "2. 正しい表現を誤りとしていないか・指摘の訂正案そのものに誤りがないか\n"
+    "3. 得点の内訳と合計・語数の数え方が合っているか (配点の範囲を超えていないか)\n"
+    "4. 書き直し例に文法の誤りがないか・指定の語数/字数に収まっているか\n"
+    "直すべき所を直した**最終版の添削を、同じ見出しの Markdown で全文**出力してください。"
+    "見直しの過程・「見直しました」などのメモは書かないこと。直す所が無ければ同じ内容をそのまま出力します。"
+)
+
+
+def _essay_two_pass_enabled() -> bool:
+    return os.getenv("ESSAY_GRADE_TWO_PASS", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _essay_text_of(data) -> str:
+    try:
+        return "".join(c.get("text", "") for c in ((data or {}).get("content") or [])
+                       if isinstance(c, dict) and c.get("type") == "text").strip()
+    except Exception:
+        return ""
+
+
+def _essay_mask_name(text: str, student_id) -> str:
+    """本人の名前 (氏名・姓・名の 2 文字以上) が答えに出ていたら「（名前）」に。読めなければそのまま。"""
+    if not text or not student_id:
+        return text
+    try:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT name FROM students WHERE id = ?", (int(student_id),))
+            row = c.fetchone()
+        finally:
+            conn.close()
+        nm = str((row["name"] if row else "") or "").strip()
+    except Exception:
+        return text
+    if not nm:
+        return text
+    parts = [nm, nm.replace(" ", "").replace("\u3000", "")] + [p for p in re.split(r"[\s\u3000]+", nm) if len(p) >= 2]
+    for p in sorted({p for p in parts if p and len(p) >= 2}, key=len, reverse=True):
+        text = text.replace(p, "（名前）")
+    return text
+
+
+def _essay_grade_two_pass(body: dict, *, student_id, skip_light: bool) -> dict:
+    """添削を 2 回 (採点 → 見直し)。見直しが失敗・時間切れなら 1 回目の答えを使う。戻り値は _call_anthropic_safe と同じ形。
+    ⏱ 画面 (app.js) は Railway に直接送る (Vercel の 120 秒の中継は通らない)。Railway の 300 秒より短く: 1 回目は 150 秒まで、
+    見直しは残り (合計 270 秒まで・40 秒未満なら見直さない)。"""
+    import time as _tt
+    t0 = _tt.monotonic()
+    b1 = dict(body)
+    b1.pop("thinking", None)
+    b1.pop("output_config", None)
+    b1.pop("temperature", None)
+    b1["model"] = ESSAY_GRADE_MODEL
+    b1["system"] = str(body.get("system") or "") + _ESSAY_SYSTEM_ADDENDUM
+    b1["max_tokens"] = max(8000, int(body.get("max_tokens") or 0))   # 考える分も max_tokens から使う
+    b1["_effort"] = "medium"
+    b1["_deadline_s"] = 150
+    d1 = _call_anthropic_safe(b1, kind="call_essay", student_id=student_id, skip_light=skip_light)
+    t1 = _essay_text_of(d1)
+    final, reviewed = t1, False
+    left = 270 - (_tt.monotonic() - t0)
+    if t1 and left >= 40:
+        b2 = {k: v for k, v in b1.items() if k not in ("_deadline_s",)}
+        b2["model"] = str(d1.get("_actual_model") or ESSAY_GRADE_MODEL)   # 1 回目と同じモデルで見直す (ライトは Sonnet)
+        if not b2["model"].startswith("claude-"):
+            b2["model"] = ESSAY_GRADE_MODEL
+        b2["messages"] = list(body.get("messages") or []) + [
+            {"role": "assistant", "content": t1},
+            {"role": "user", "content": _ESSAY_REVIEW_PROMPT},
+        ]
+        b2["_deadline_s"] = int(min(120, left))
+        b2["_no_provider_fallback"] = True   # 見直しは Claude だけ (駄目なら 1 回目を使う)
+        try:
+            d2 = _call_anthropic_safe(b2, kind="call_essay_review", student_id=student_id, skip_light=True)
+            t2 = _essay_text_of(d2)
+            # 見直しが短すぎる (「直す所はありません」だけ等) ときは 1 回目を使う
+            if t2 and len(t2) >= max(200, int(len(t1) * 0.5)):
+                final, reviewed = t2, True
+            u1, u2 = d1.get("usage") or {}, d2.get("usage") or {}
+            d1["usage"] = {"input_tokens": int(u1.get("input_tokens") or 0) + int(u2.get("input_tokens") or 0),
+                           "output_tokens": int(u1.get("output_tokens") or 0) + int(u2.get("output_tokens") or 0)}
+        except HTTPException as _he:
+            if _he.status_code == 429:
+                log.info("[Essay] 見直しは上限のため省略")
+            else:
+                log.warning(f"[Essay] 見直しに失敗 (1 回目を使う): {_he.status_code}")
+        except Exception as _e:
+            log.warning(f"[Essay] 見直しに失敗 (1 回目を使う): {type(_e).__name__}")
+    final = _essay_mask_name(final, student_id)
+    note = ("🤖 点数は **AI の目安の点** です。入試本番の採点とは違うことがあります"
+            + ("（AI が採点したあと、もう一度見直しています）" if reviewed else "") + "。\n\n")
+    d1["content"] = [{"type": "text", "text": note + final}]
+    d1["_essay_reviewed"] = reviewed
+    return d1
+
+
 class AIProxyRequest(BaseModel):
     system: str
     messages: List[dict]
@@ -42058,8 +42171,12 @@ def ai_proxy(payload: AIProxyRequest, request: Request, authorization: Optional[
     # AI never-fail 原則: _call_anthropic_safe() 経由で 4 段降格 (Opus→Sonnet→Haiku→Gemini)。
     # 直叩きから _call_anthropic_safe() に移行 (memory: feedback_ai_never_fail.md)
     try:
-        data = _call_anthropic_safe(body, kind=f"call_{payload.kind}", student_id=payload.student_id,
-                                    skip_light=_impersonating)
+        if payload.kind == "essay" and _essay_two_pass_enabled():
+            # ✏️ 案5: 答案の添削は Opus 5.5 で採点 → 見直しの 2 回 (月の回数は 1 回分)
+            data = _essay_grade_two_pass(body, student_id=payload.student_id, skip_light=_impersonating)
+        else:
+            data = _call_anthropic_safe(body, kind=f"call_{payload.kind}", student_id=payload.student_id,
+                                        skip_light=_impersonating)
 
         # Track cost per student (for CEO analytics)
         usage = data.get("usage", {})

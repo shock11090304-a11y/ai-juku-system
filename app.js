@@ -6885,7 +6885,8 @@ async function correctEssay() {
   if (!answer && !answerImg) { alert('答案を入力するか、答案画像をアップロードしてください'); return; }
 
   const out = document.getElementById('essayResult');
-  out.innerHTML = '<p class="placeholder">✏️ AI添削中...（画像解析含む場合10-30秒）</p>';
+  // 🆕 2026-12-10 案5: サーバが Opus 5.5 で採点 → 見直しの 2 回 (点数は「AI の目安の点」)
+  out.innerHTML = '<p class="placeholder">✏️ AI添削中...（採点のあと見直しもするので 30 秒〜2 分ほど）</p>';
 
   const systemPrompt = `あなたは難関校の過去問も扱うベテラン添削講師です。生徒の答案を詳細に添削し、成長を促すフィードバックを提供します。
 ${questionImg ? '問題画像が添付されている場合、まず画像から問題内容を正確に読み取ってください。' : ''}
@@ -6960,7 +6961,7 @@ ${answerImg ? '## 📝 読み取った答案（確認用）\n[画像から読み
       messages,
       kind: 'essay',
       maxTokens: 3500,
-      // Vision対応のためSonnetに切替（画像OCRに最適）
+      // 🆕 2026-12-10 案5: サーバが Opus 5.5 に置き換える (ライトの生徒は Sonnet)。ここは古いサーバ用の指定
       model: MODEL_STANDARD,
     });
     out.innerHTML = formatMarkdown(escapeHtml(response));
