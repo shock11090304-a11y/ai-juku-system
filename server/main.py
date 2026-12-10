@@ -4239,6 +4239,12 @@ async def _start_background_tasks():
         _BACKGROUND_TASKS.append(task)
         log.info(f"[Startup] Weekly plan scheduler launched (Sun JST {_weekly_plan_hour()}:00, mode={_weekly_plan_mode()})")
 
+    # 🧑‍🏫 AI 担任 (本番版・2026-12-10): 毎日 7・10・13・16・19 時。モード (off / review / live) は CEO の「🧑‍🏫 AI担任」で決める (kv_settings)。
+    if CRON_SECRET and ANTHROPIC_API_KEY:
+        task = asyncio.create_task(_ai_tannin_scheduler())
+        _BACKGROUND_TASKS.append(task)
+        log.info("[Startup] AI tannin scheduler launched (JST 7/10/13/16/19)")
+
     # 📣 週半ばの一声 scheduler (毎週水曜 JST 18:00・2026-09-09): 今週 0 問の生徒へ LINE/メール 1 通。
     #   MIDWEEK_NUDGE_ENABLED=0 なら登録しない (= 実行履歴が無いだけなので health の停止判定にも出ない)。
     if CRON_SECRET and MIDWEEK_NUDGE_ENABLED:
@@ -9794,6 +9800,723 @@ def student_admission_likelihood_ai_refresh(request: Request, payload: dict, aut
     out["refresh"] = r
     return out
 
+
+# ===========================================================================================
+# 🧑‍🏫 AI 担任 (本番版・2026-12-10 塾長「常に個々を AI で管理」→「本番側に移して」)。
+#   それまでの AI 担任は塾長の Mac の予約タスク (Claude in Chrome で CEO の API を叩く)。Mac が閉じていると止まるので、
+#   同じ決まり (scheduled-tasks/ai-tannin-daily/SKILL.md の 2〜5 章) を本番のサーバで動かす。
+#   ・対象: kv_settings `ai_tannin_cfg` の targets {A:[…], B:[…], C:[…]} (塾長が CEO で決める・C = AIなし枠はアドバイスだけ)。
+#   ・いつ: 毎日 7・10・13・16・19 時 (JST)。7 時は対象の全員を見る・ほかの回は前回から新しい記録 (演習・ドリルの提出・模試・学習記録) が
+#     入った生徒だけ。22 時は回さない (夜はメッセージを送らない決まり)。
+#   ・何を: 生徒ごとに Opus 5.5 が材料 (名前なし) を読み、「アドバイスを送るか・本文」「ドリルを配るか・どの単元か (サーバが渡した候補だけ)」を決める。
+#   ・mode (cfg.mode): off / review (既定・確認モード = CEO「🧑‍🏫 AI担任」の一覧で ✔ したものだけ実行) / live (その場で実行)。
+#   ・実行の直前にも決まりを確かめ直す (Mac の予約タスクと同時に動いても二重にしない): ドリル = AI 担任の未提出なし・今日まだ配っていない・
+#     7 日で 4 本未満・直近 14 日の未提出 2 本未満・AIなし枠でない・学年の区分 / アドバイス = 今日まだ「📘 学習アドバイス」を送っていない。
+#   ・質問への返事 (SKILL の 4-2) はまだ Mac の予約タスクのまま (写真を見て計算を確かめるので)。
+#   ・提案の置き場所は kv_settings `ai_tannin:run:<日付>:<時>` (30 日で消す)。列もテーブルも足さない (起動時 DDL なし)。
+AI_TANNIN_MODEL = "claude-opus-5-5"
+_AI_TANNIN_HOURS = (7, 10, 13, 16, 19)
+_AI_TANNIN_ADVICE_SUBJECT = "📘 学習アドバイス"
+_AI_TANNIN_MAX_ADVICE = 15   # 1 回に送るアドバイスの上限 (SKILL 5 章)
+_AI_TANNIN_MAX_DRILL = 10    # 1 回に配る問題の上限
+_AI_TANNIN_RUN_LOCK = threading.Lock()
+_AI_TANNIN_EXEC_LOCK = threading.Lock()
+_AI_TANNIN_BANNED = re.compile(r"AI|ＡＩ|エーアイ|人工知能|塾長|料金|月謝|退塾|解約|面談|クラス変更|保護者|お父さん|お母さん|親御|他の生徒|ほかの生徒|正解は|必ず合格|確実に合格|保証")
+_AI_TANNIN_KV_LOCK = threading.Lock()   # 回の記録 (kv) の読み書き・プロセス内
+_AI_TANNIN_MAX_LOOK = 80     # 1 回に AI を呼ぶ人数の上限 (費用の蓋)
+_AI_TANNIN_SEND_HOURS = (7, 22)   # 生徒に届けてよい時間 (JST 7:00〜21:59)
+
+
+def _ai_tannin_kv_get(key: str, default=None):
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT value FROM kv_settings WHERE key = ?", (key,))
+        r = c.fetchone()
+    except Exception:
+        conn.rollback()
+        r = None
+    finally:
+        conn.close()
+    if not r:
+        return default
+    try:
+        return json.loads(r["value"])
+    except Exception:
+        return default
+
+
+def _ai_tannin_kv_set(key: str, value) -> None:
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute(_KV_SETTINGS_DDL)
+        v = json.dumps(value, ensure_ascii=False)
+        if USE_POSTGRES:
+            c.execute("INSERT INTO kv_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+                      "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = CURRENT_TIMESTAMP", (key, v))
+        else:
+            c.execute("INSERT OR REPLACE INTO kv_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", (key, v))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _ai_tannin_cfg() -> dict:
+    cfg = _ai_tannin_kv_get("ai_tannin_cfg", {}) or {}
+    mode = str(cfg.get("mode") or "review")
+    tg = cfg.get("targets") if isinstance(cfg.get("targets"), dict) else {}
+    targets = {}
+    for g in ("A", "B", "C"):
+        ids = []
+        for x in (tg.get(g) or []):
+            try:
+                ids.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        targets[g] = sorted(set(ids))
+    return {"mode": mode if mode in ("off", "review", "live") else "review", "targets": targets,
+            "updated_at": cfg.get("updated_at")}
+
+
+def _ai_tannin_group_of(cfg: dict) -> dict:
+    out = {}
+    for g in ("C", "B", "A"):   # 2 つの組に入っていたら A > B > C
+        for sid in cfg["targets"].get(g) or []:
+            out[int(sid)] = g
+    return out
+
+
+def _ai_tannin_jst_now():
+    return datetime.now(timezone(timedelta(hours=9)))
+
+
+def _ai_tannin_today_utc_bounds():
+    """JST の今日の 0:00〜翌 0:00 を naive UTC の文字列で。"""
+    j = _ai_tannin_jst_now()
+    start = j.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).replace(tzinfo=None)
+    return start.strftime("%Y-%m-%d %H:%M:%S"), (start + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _ai_tannin_state(sid: int) -> dict:
+    """配る・送る決まりに使う数 (読むだけ)。Mac の予約タスクが配った分も同じ印 (created_by=ai_tannin・件名) で数える。"""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    d14 = (now - timedelta(days=14)).strftime("%Y-%m-%d %H:%M:%S")
+    d7 = (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    d3 = (now - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
+    t0, t1 = _ai_tannin_today_utc_bounds()
+    st = {"open14": 0, "tannin_open": 0, "tannin_today": 0, "tannin_7d": 0, "units_3d": [], "advice_today": 0,
+          "recent_drills": [], "recent_advice": [], "ai_blocked": True, "band": "", "enrolled": False,
+          "last_activity": None}
+    conn = db()
+    try:
+        c = conn.cursor()
+        _trial_col = "ai_trial_until" if _students_has_ai_trial_until() else "NULL AS ai_trial_until"
+        c.execute(f"SELECT grade, ai_disabled, {_trial_col}, ({_enrolled_sql()}) AS enrolled FROM students WHERE id = ?",
+                  (int(sid),))
+        r = c.fetchone()
+        if not r:
+            return st
+        st["band"] = _student_grade_band(r["grade"])
+        st["enrolled"] = bool(r["enrolled"])
+        try:
+            st["ai_blocked"] = bool(_ai_blocked_now(r["ai_disabled"], r["ai_trial_until"]))
+        except Exception:
+            st["ai_blocked"] = True
+        c.execute(
+            "SELECT d.id, d.subject, d.unit, d.title, d.created_by, a.status, a.assigned_at, a.completed_at, a.score_correct, a.score_total "
+            "FROM grammar_drill_assignments a JOIN grammar_drills d ON d.id = a.drill_id "
+            "WHERE a.student_id = ? AND a.assigned_at >= ? AND COALESCE(d.created_by, '') NOT IN ('diagnostic', 'today_question') "
+            "ORDER BY a.assigned_at DESC", (int(sid), (now - timedelta(days=21)).strftime("%Y-%m-%d %H:%M:%S")))
+        for x in c.fetchall():
+            at = str(x["assigned_at"] or "")[:19].replace("T", " ")
+            done = str(x["status"] or "") == "completed"
+            tannin = str(x["created_by"] or "") == "ai_tannin" or str(x["title"] or "").startswith("🧑‍🏫")
+            if not done and at >= d14:
+                st["open14"] += 1
+                if tannin:
+                    st["tannin_open"] += 1
+            if tannin and at >= t0:
+                st["tannin_today"] += 1
+            if tannin and at >= d7:
+                st["tannin_7d"] += 1
+            if at >= d3:
+                st["units_3d"].append(f"{x['subject']}|{x['unit']}")
+            if len(st["recent_drills"]) < 8:
+                st["recent_drills"].append({
+                    "subject": _weekly_subject_label(x["subject"]), "unit": str(x["unit"] or "")[:40],
+                    "by_tannin": tannin, "assigned": at[:10], "done": done,
+                    "score": (f"{int(x['score_correct'] or 0)}/{int(x['score_total'] or 0)}" if done and x["score_total"] else None)})
+        c.execute("SELECT body, created_at FROM messages WHERE recipient_type = 'student' AND recipient_id = ? AND sender_type = 'admin' "
+                  "AND subject = ? ORDER BY id DESC LIMIT 3", (int(sid), _AI_TANNIN_ADVICE_SUBJECT))
+        for x in c.fetchall():
+            at = str(x["created_at"] or "")[:19].replace("T", " ")
+            if at >= t0:
+                st["advice_today"] += 1
+            st["recent_advice"].append({"at": at[:10], "body": str(x["body"] or "")[:300]})
+        c.execute("SELECT MAX(created_at) AS m FROM question_attempts WHERE student_id = ?", (int(sid),))
+        x = c.fetchone()
+        st["last_activity"] = str(x["m"])[:10] if x and x["m"] else None
+    except Exception as e:
+        conn.rollback()
+        log.warning(f"[AiTannin] state sid={sid} failed: {type(e).__name__}")
+    finally:
+        conn.close()
+    return st
+
+
+def _ai_tannin_inventory() -> dict:
+    """自動配信できる (レビュー済みの) 単元の在庫 {(科目, 単元): {basic, standard, advanced, passages}}。"""
+    try:
+        inv = admin_grammar_source_inventory(authorization="Bearer " + _sign_admin_token()["token"], x_cron_secret=None)
+    except Exception as e:
+        log.warning(f"[AiTannin] inventory failed: {type(e).__name__}")
+        return {}
+    out = {}
+    for u in (inv or {}).get("auto_units") or []:
+        out[(str(u.get("subject") or ""), str(u.get("unit") or ""))] = dict(u.get("reviewed") or {}, passages=int(u.get("passages") or 0))
+    return out
+
+
+def _ai_tannin_levels(acc: Optional[float], subject: str) -> list:
+    if subject == "eiken":
+        return ["standard"]
+    if acc is None or acc < 0.5:
+        return ["basic", "standard"]
+    if acc < 0.75:
+        return ["standard"]
+    return ["standard", "advanced"]
+
+
+def _ai_tannin_unit_for(subject_raw: str, topic: str, inv: dict):
+    """弱点 (科目, topic) → 配れる (科目, 単元) / None。推測で別の科目に当てない。"""
+    s = str(subject_raw or "").strip().lower()
+    t = str(topic or "").strip()
+    if not t:
+        return None
+    if s == "english":
+        u = _eng_drill_unit_for_topic(t)
+        return ("english", u) if u else None
+    if s == "chugaku":
+        r = _chu_drill_for_topic(t)
+        return (r[0], r[1]) if r and not r[2] else None
+    try:
+        cs = _canon_grammar_subject(s) or s
+    except Exception:
+        cs = s
+    if (cs, t) in inv:
+        return (cs, t)
+    base = re.split(r"[（(：:]", t)[0].strip()
+    cands = []
+    for (subj, unit) in inv:
+        if subj != cs:
+            continue
+        tag = unit.split(" ", 1)[1] if " " in unit else unit
+        if unit == base or (tag and len(tag) >= 2 and tag in t) or (base and len(base) >= 2 and base in unit):
+            cands.append(unit)
+    return (cs, sorted(cands, key=len)[0]) if len(cands) == 1 else None
+
+
+def _ai_tannin_drill_candidates(sid: int, st: dict, inv: dict) -> list:
+    """配れる単元の候補 (サーバが決める・AI はこの中からしか選べない)。正答率の低い順に最大 4 つ。"""
+    out, seen = [], set()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT subject, topic, qa_attempts, qa_accuracy FROM student_weakness WHERE student_id = ? "
+                  "AND qa_attempts >= 5 AND qa_accuracy IS NOT NULL AND qa_accuracy < 0.7 ORDER BY qa_accuracy ASC LIMIT 20",
+                  (int(sid),))
+        rows = c.fetchall()
+    except Exception:
+        conn.rollback()
+        rows = []
+    finally:
+        conn.close()
+    for w in rows:
+        r = _ai_tannin_unit_for(w["subject"], w["topic"], inv)
+        if not r or r in seen:
+            continue
+        subj, unit = r
+        if not _drill_subject_band_ok(subj, st.get("band")):
+            continue
+        if f"{subj}|{unit}" in (st.get("units_3d") or []):
+            continue
+        acc = float(w["qa_accuracy"])
+        levels = _ai_tannin_levels(acc, subj)
+        have = inv.get((subj, unit)) or {}
+        if have.get("passages", 0) < 1 and sum(int(have.get(lv) or 0) for lv in levels) < 10:
+            continue
+        seen.add(r)
+        out.append({"subject": subj, "unit": unit, "levels": levels, "acc": round(acc * 100), "n": int(w["qa_attempts"] or 0),
+                    "passage": bool(have.get("passages", 0) >= 1 and sum(int(have.get(lv) or 0) for lv in levels) < 10)})
+        if len(out) >= 4:
+            break
+    return out
+
+
+def _ai_tannin_fp(sid: int) -> str:
+    marks = {}
+    conn = db()
+    try:
+        c = conn.cursor()
+        for tbl, extra in (("question_attempts", ""), ("exam_results", ""), ("study_logs", ""),
+                           ("grammar_drill_assignments", " AND status = 'completed'")):
+            try:
+                c.execute(f"SELECT COUNT(*) AS n, MAX(id) AS m FROM {tbl} WHERE student_id = ?{extra}", (int(sid),))
+                x = c.fetchone()
+                marks[tbl] = [int(x["n"] or 0), int(x["m"] or 0)]
+            except Exception:
+                conn.rollback()
+    finally:
+        conn.close()
+    return hashlib.sha256(json.dumps(marks, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: bool, can_advise: bool, days_remaining) -> tuple:
+    system = (
+        "あなたはオンライン塾の担任です。生徒一人ひとりの専属チューターとして、学習データを読み、いまこの子に言う意味があるときだけ"
+        "短いアドバイスを書き、必要なら弱点の問題 (候補の中から 1 つ) を出します。人間の担任が書くように、です・ます調で、やわらかく親しみのある口調。"
+        "★書かないこと: 自分が AI であること・塾長の名前や署名・料金・クラス変更・退塾・面談や日程の約束・問題の正解・他の生徒のこと・保護者のこと。"
+        "★材料に無い数字や事実を作らない。生徒の名前は知らされていないので書かない (呼びかけは「〜さん」も使わない)。"
+        "★言う意味が無いとき (新しい動きが無い・前回と同じことを言うだけになる) は送らない。"
+    )
+    L = [f"組: {group} (A・B = 問題とアドバイス / C = アドバイスだけ)",
+         f"学年: {m.get('grade') or '—'} / 目標: {m.get('goal') or '未入力'} / 本番まで: {days_remaining if days_remaining is not None else '—'} 日",
+         f"最後に演習した日: {st.get('last_activity') or '記録なし'}"]
+    for e in (m.get("mocks") or [])[:2]:
+        L.append(f"模試 {e['name']} ({e['date']}): " + " / ".join(
+            f"{x['subject']}" + (f" 偏差値{x['dev']}" if x.get('dev') is not None else "") + (f" 判定{x['judge']}" if x.get('judge') else "")
+            for x in e["rows"][:8]))
+    if m.get("subjects"):
+        L.append("演習の正答率: " + " / ".join(
+            f"{x['subject']} 直近{x['days']}日 {x['n']}問" + (f" {x['acc']}%" if x.get('acc') is not None else "") for x in m["subjects"][:10]))
+    if m.get("weak"):
+        L.append("正答率の低い単元: " + " / ".join(f"{w['subject']}「{w['unit']}」{w['acc']}% ({w['n']}問)" for w in m["weak"]))
+    if st.get("recent_drills"):
+        L.append("最近のドリル (新しい順): " + " / ".join(
+            f"{d['assigned']} {d['subject']}「{d['unit']}」" + (f" 提出 {d['score']}" if d["done"] else " 未提出") + (" (担任が出した)" if d["by_tannin"] else "")
+            for d in st["recent_drills"]))
+    else:
+        L.append("最近のドリル: なし (この 3 週間は配られていない。提出をほめない)")
+    L.append(f"直近 14 日の未提出ドリル: {st.get('open14', 0)} 本")
+    hw = m.get("homework") or {}
+    if hw:
+        L.append(f"まだ出していない宿題・ドリル (全体): {hw.get('pending', 0)} 本 (〆を過ぎた {hw.get('overdue', 0)} 本)")
+    if st.get("recent_advice"):
+        L.append("前に送ったアドバイス (新しい順・同じことを繰り返さない・前回の続きとして書く):")
+        for a in st["recent_advice"]:
+            L.append(f"  [{a['at']}] {a['body']}")
+    if can_drill and cands:
+        L.append("出してよい問題の候補 (番号で選ぶ・出さないなら null):")
+        for i, cnd in enumerate(cands):
+            L.append(f"  {i}: {_weekly_subject_label(cnd['subject'])}「{cnd['unit']}」(この単元の正答率 {cnd['acc']}%・{cnd['n']}問)")
+    else:
+        L.append("今回は問題を出さない (drill は null にする)。")
+    if not can_advise:
+        L.append("今日はもうアドバイスを送ったので、advice.send は false にする。")
+    user = "\n".join(L) + (
+        "\n\n次の JSON だけを出力してください (前後の説明・コードフェンスなし):\n"
+        '{"advice": {"send": true か false, "trigger": "送るきっかけ (10〜30字・塾長が読む)", '
+        '"body": "生徒への本文 (3〜6行・改行で区切る・①できていること 1 つ → ②いま一番効くこと 1 つ (具体的に・小さく) → ③次に見ること。'
+        '問題を出すことは本文に書かない (出せたときだけ塾から一言添える)・3 日以上止まっていたら責めずに再開の小さな一歩を)"}, '
+        '"drill": null か {"pick": 候補の番号, "reason": "選んだ理由 (10〜40字・塾長が読む)", "tip": "解くときの注意 (10〜30字)"}}'
+    )
+    return system, user
+
+
+def _ai_tannin_parse(data: dict, n_cands: int, can_drill: bool, can_advise: bool) -> Optional[dict]:
+    p = _ai_reply_json_dict(data)
+    if not isinstance(p, dict):
+        return None
+    adv = p.get("advice") if isinstance(p.get("advice"), dict) else {}
+    out = {"advice": None, "drill": None}
+    if can_advise and adv.get("send") is True:
+        body = str(adv.get("body") or "").strip()
+        lines = [x for x in body.split("\n") if x.strip()]
+        if 2 <= len(lines) <= 8 and 40 <= len(body) <= 700 and not _AI_TANNIN_BANNED.search(body):
+            out["advice"] = {"body": body, "trigger": str(adv.get("trigger") or "")[:60]}
+    dr = p.get("drill")
+    if can_drill and isinstance(dr, dict):
+        try:
+            k = int(dr.get("pick"))
+        except (TypeError, ValueError):
+            k = -1
+        if 0 <= k < n_cands:
+            out["drill"] = {"pick": k, "reason": str(dr.get("reason") or "")[:80], "tip": str(dr.get("tip") or "")[:60]}
+    return out
+
+
+def _ai_tannin_plan_student(sid: int, group: str, inv: dict) -> Optional[dict]:
+    """1 人分の提案を作る (AI を 1 回呼ぶ)。何もしないなら None。DB の接続を持ったまま AI を待たない。"""
+    st = _ai_tannin_state(sid)
+    if not st.get("enrolled"):
+        return None
+    formula = _calculate_admission_likelihood(sid) or {}
+    m = _admission_ai_material(sid, formula) if formula else {}
+    can_advise = st["advice_today"] == 0
+    can_drill = (group in ("A", "B") and not st["ai_blocked"] and st["tannin_open"] == 0 and st["tannin_today"] == 0
+                 and st["tannin_7d"] < 4 and st["open14"] < 2)
+    cands = _ai_tannin_drill_candidates(sid, st, inv) if can_drill else []
+    if not can_advise and not cands:
+        return None
+    system, user = _ai_tannin_prompt(group, m, st, cands, bool(cands), can_advise, formula.get("days_remaining"))
+    data = _call_anthropic_safe({
+        "model": AI_TANNIN_MODEL, "max_tokens": 3000, "system": system,
+        "messages": [{"role": "user", "content": user}],
+        "_effort": "medium", "_deadline_s": 120, "_no_provider_fallback": True,
+    }, kind="ai_tannin", student_id=sid, skip_light=True)
+    res = _ai_tannin_parse(data, len(cands), bool(cands), can_advise)
+    if not res or (not res["advice"] and not res["drill"]):
+        return None
+    item = {"sid": int(sid), "group": group, "status": "proposed", "advice": res["advice"], "drill": None}
+    if res["drill"]:
+        cnd = cands[res["drill"]["pick"]]
+        item["drill"] = {"subject": cnd["subject"], "unit": cnd["unit"], "levels": cnd["levels"], "passage": bool(cnd.get("passage")),
+                         "title": _ai_tannin_drill_title(cnd["unit"], bool(cnd.get("passage"))),
+                         "reason": res["drill"]["reason"], "tip": res["drill"]["tip"], "acc": cnd["acc"]}
+    return item
+
+
+def _ai_tannin_drill_title(unit: str, passage: bool) -> str:
+    """題名の 〆 は届ける日 + 3 日 (提案した日ではない = 後から ✔ しても 〆 がずれない)。"""
+    due = _ai_tannin_jst_now() + timedelta(days=3)
+    return f"🧑‍🏫 {unit}（あなた向け・{'長文' if passage else '10問'}・〆{due.month}/{due.day}）"
+
+
+def _ai_tannin_send_ok() -> bool:
+    h = _ai_tannin_jst_now().hour
+    return _AI_TANNIN_SEND_HOURS[0] <= h < _AI_TANNIN_SEND_HOURS[1]
+
+
+def _ai_tannin_execute(item: dict) -> dict:
+    """提案 1 件を実行する。実行の直前に決まりを確かめ直す (別の経路が先に配った・送ったなら飛ばす)。"""
+    sid = int(item["sid"])
+    res = {"drill": None, "advice": None}
+    if not _ai_tannin_send_ok():
+        return {"drill": "skipped:night" if item.get("drill") else None, "advice": "skipped:night" if item.get("advice") else None}
+    with _AI_TANNIN_EXEC_LOCK:
+        # 別のコンテナ (デプロイの切り替え中) と同じ生徒を同時に扱わない: 生徒ごとの錠 (Postgres のセッション錠・待たない)
+        lk = None
+        if USE_POSTGRES:
+            lk = db()
+            try:
+                c0 = lk.cursor()
+                c0.execute(f"SELECT pg_try_advisory_lock(8675315, {int(sid)}) AS ok")
+                got = bool((c0.fetchone() or {}).get("ok"))
+                lk.commit()
+            except Exception:
+                lk.rollback()
+                got = False
+            if not got:
+                lk.close()
+                return {"drill": "skipped:busy" if item.get("drill") else None, "advice": "skipped:busy" if item.get("advice") else None}
+        try:
+            return _ai_tannin_execute_locked(sid, item, res)
+        finally:
+            if lk is not None:
+                try:
+                    c0 = lk.cursor()
+                    c0.execute(f"SELECT pg_advisory_unlock(8675315, {int(sid)})")
+                    lk.commit()
+                except Exception:
+                    lk.rollback()
+                lk.close()
+
+
+def _ai_tannin_execute_locked(sid: int, item: dict, res: dict) -> dict:
+    st = _ai_tannin_state(sid)
+    if not st.get("enrolled"):
+        return {"drill": "skipped:not_enrolled", "advice": "skipped:not_enrolled"}
+    dr = item.get("drill")
+    if dr:
+        if st["ai_blocked"] or st["tannin_open"] or st["tannin_today"] or st["tannin_7d"] >= 4 or st["open14"] >= 2 \
+                or not _drill_subject_band_ok(dr["subject"], st["band"]):
+            res["drill"] = "skipped:rules"
+        else:
+            title = _ai_tannin_drill_title(dr["unit"], bool(dr.get("passage")))
+            payload = {"subject": dr["subject"], "unit": dr["unit"], "levels": dr["levels"], "student_ids": [sid],
+                       "ai_tannin": True, "title": title}
+            if dr.get("passage"):
+                payload["passage_count"] = 1
+            else:
+                payload["count"] = 10
+            try:
+                out = admin_grammar_drill_create(payload, BackgroundTasks(), authorization="Bearer " + _sign_admin_token()["token"], x_cron_secret=None)
+                refused = (out or {}).get("refused") or []
+                if refused or not (out or {}).get("assigned"):   # assigned は配れた生徒の一覧
+                    res["drill"] = "refused"
+                else:
+                    res["drill"] = f"sent:{(out or {}).get('drill_id') or ''}"
+                    due = _ai_tannin_jst_now() + timedelta(days=3)
+                    res["drill_line"] = f"今日あなた向けに「{dr['unit']}」の問題を出しました（〆{due.month}/{due.day}）。"
+            except HTTPException as he:
+                res["drill"] = f"failed:{he.status_code}"
+            except Exception as e:
+                res["drill"] = f"failed:{type(e).__name__}"
+    adv = item.get("advice")
+    if adv:
+        if st["advice_today"]:
+            res["advice"] = "skipped:already_today"
+        else:
+            body = _sanitize_text(adv["body"], 5000)
+            if res.get("drill_line"):
+                body = body.rstrip() + "\n" + res["drill_line"]   # 出せたときだけ・塾 (サーバ) が書く
+            conn = db()
+            try:
+                conn.cursor().execute(
+                    "INSERT INTO messages (sender_type, sender_id, recipient_type, recipient_id, broadcast_filter, subject, body, sent_via, email_status) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)", ("admin", None, "student", sid, None, _AI_TANNIN_ADVICE_SUBJECT, body, "in_app", None))
+                conn.commit()
+                res["advice"] = "sent"
+            except Exception as e:
+                conn.rollback()
+                res["advice"] = f"failed:{type(e).__name__}"
+            finally:
+                conn.close()
+            if res["advice"] == "sent":
+                # LINE: 月の上限が 1000 通以上のプランなら全部・それ未満ならこの回に問題を配った子だけ (SKILL 5 章)
+                try:
+                    q = _line_quota_status() or {}
+                    lim = q.get("limit")
+                    want = (lim is None and q.get("type") == "none") or (isinstance(lim, int) and lim >= 1000) \
+                        or str(res.get("drill") or "").startswith("sent")
+                    if want and LINE_CHANNEL_ACCESS_TOKEN:
+                        res["line"] = _admin_message_line_push(sid, _AI_TANNIN_ADVICE_SUBJECT, body)
+                except Exception as e:
+                    res["line"] = f"failed:{type(e).__name__}"
+    return res
+
+
+def _ai_tannin_run(*, hour: Optional[int] = None, full: Optional[bool] = None, source: str = "manual") -> dict:
+    """1 回分を回す: 提案を作り、live なら実行する。review は CEO の ✔ を待つ。"""
+    cfg = _ai_tannin_cfg()
+    if cfg["mode"] == "off":
+        return {"ok": False, "reason": "off"}
+    if not _AI_TANNIN_RUN_LOCK.acquire(blocking=False):
+        return {"ok": False, "reason": "running"}
+    try:
+        now = _ai_tannin_jst_now()
+        hour = now.hour if hour is None else hour
+        full = (hour == 7) if full is None else full
+        key = f"ai_tannin:run:{now.date().isoformat()}:{hour:02d}"
+        if source == "scheduled" and not _ai_tannin_claim(key):
+            return {"ok": False, "reason": "claimed"}   # 別のコンテナがこの回を回した (デプロイの切り替え中)
+        groups = _ai_tannin_group_of(cfg)
+        fps = _ai_tannin_kv_get("ai_tannin:fp", {}) or {}
+        inv = _ai_tannin_inventory()
+        items, looked, n_adv, n_drill, errors = [], 0, 0, 0, 0
+        order = sorted(groups)
+        if order:   # 毎回同じ子から始めない (上限で後ろの子がいつも見られないのを防ぐ)
+            k0 = (now.toordinal() * len(_AI_TANNIN_HOURS) + hour) % len(order)
+            order = order[k0:] + order[:k0]
+        for sid in order:
+            if (n_adv >= _AI_TANNIN_MAX_ADVICE and n_drill >= _AI_TANNIN_MAX_DRILL) or looked >= _AI_TANNIN_MAX_LOOK:
+                break
+            fp = _ai_tannin_fp(sid)
+            if not full and fps.get(str(sid)) == fp:
+                continue
+            looked += 1
+            try:
+                it = _ai_tannin_plan_student(sid, groups[sid], inv)
+            except Exception as e:
+                errors += 1
+                log.warning(f"[AiTannin] plan sid={sid} failed: {type(e).__name__}")
+                continue
+            if not it:
+                fps[str(sid)] = fp
+                continue
+            dropped = False
+            if it["advice"] and n_adv >= _AI_TANNIN_MAX_ADVICE:
+                it["advice"], dropped = None, True
+            if it["drill"] and n_drill >= _AI_TANNIN_MAX_DRILL:
+                it["drill"], dropped = None, True
+            if not dropped:
+                fps[str(sid)] = fp   # 上限で落とした子は「見た」にしない (次の回でもう一度見る)
+            if not it["advice"] and not it["drill"]:
+                continue
+            n_adv += 1 if it["advice"] else 0
+            n_drill += 1 if it["drill"] else 0
+            items.append(it)
+        _ai_tannin_kv_set("ai_tannin:fp", fps)
+        run = {"key": key, "at": _utc_naive_iso(), "mode": cfg["mode"], "source": source, "full": full, "looked": looked,
+               "errors": errors, "items": items}
+        if cfg["mode"] == "live" and _ai_tannin_send_ok():   # 夜は届けない (✔ 待ちのまま残る)
+            for it in items:
+                it["result"] = _ai_tannin_execute(it)
+                it["status"] = "done"
+                it["done_at"] = _utc_naive_iso()
+        with _AI_TANNIN_KV_LOCK:
+            prev = _ai_tannin_kv_get(key)
+            if isinstance(prev, dict) and prev.get("items"):
+                run["items"] = (prev.get("items") or []) + items
+            _ai_tannin_kv_set(key, run)
+        idx = [k for k in (_ai_tannin_kv_get("ai_tannin:runs", []) or []) if k != key] + [key]
+        drop, idx = idx[:-60], idx[-60:]
+        _ai_tannin_kv_set("ai_tannin:runs", idx)
+        if drop:
+            conn = db()
+            try:
+                c = conn.cursor()
+                for k in drop:
+                    c.execute("DELETE FROM kv_settings WHERE key = ?", (k,))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+            finally:
+                conn.close()
+        log.info(f"[AiTannin] run {key} mode={cfg['mode']} looked={looked} advice={n_adv} drill={n_drill} errors={errors}")
+        return {"ok": True, "key": key, "looked": looked, "advice": n_adv, "drill": n_drill, "errors": errors, "mode": cfg["mode"]}
+    finally:
+        _AI_TANNIN_RUN_LOCK.release()
+
+
+def _ai_tannin_claim(key: str) -> bool:
+    """この回を回すのは 1 つだけ (新旧のコンテナが同時に 7 時を迎えても)。行を足せたら True。"""
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute(_KV_SETTINGS_DDL)
+        ck = key.replace("ai_tannin:run:", "ai_tannin:claim:")
+        if USE_POSTGRES:
+            c.execute("INSERT INTO kv_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT (key) DO NOTHING", (ck, "1"))
+        else:
+            c.execute("INSERT OR IGNORE INTO kv_settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)", (ck, "1"))
+        ok = (c.rowcount or 0) > 0
+        conn.commit()
+        return ok
+    except Exception as e:
+        conn.rollback()
+        log.warning(f"[AiTannin] claim failed: {type(e).__name__}")
+        return False
+    finally:
+        conn.close()
+
+
+async def _ai_tannin_scheduler():
+    """毎日 7・10・13・16・19 時 (JST) に 1 回ずつ。mode は起きるたびに読む (off なら何もしない)。"""
+    import asyncio as _aio
+    log.info("[AiTannin] scheduler started")
+    done = None
+    while True:
+        try:
+            now = _ai_tannin_jst_now()
+            slot = (now.date().isoformat(), now.hour)
+            if now.hour in _AI_TANNIN_HOURS and now.minute < 50 and done != slot:
+                r = await _aio.to_thread(_ai_tannin_run, hour=now.hour, source="scheduled")
+                if (r or {}).get("reason") != "running":   # 「今すぐ」が走っていたら次の 2 分後にもう一度
+                    done = slot
+        except Exception as e:
+            log.warning(f"[AiTannin] scheduler error: {type(e).__name__}")
+        await _aio.sleep(120)
+
+
+@app.get("/api/admin/ai-tannin")
+def admin_ai_tannin_get(authorization: Optional[str] = Header(None), days: int = 2):
+    """🧑‍🏫 AI 担任: 設定と直近の回の提案 (名前は塾長の画面だけ)。"""
+    _verify_admin_required(authorization)
+    cfg = _ai_tannin_cfg()
+    keys = list(reversed(_ai_tannin_kv_get("ai_tannin:runs", []) or []))
+    cutoff = (_ai_tannin_jst_now().date() - timedelta(days=max(0, min(14, int(days or 2))))).isoformat()
+    runs = []
+    for k in keys:
+        if k.split(":")[2] < cutoff:
+            continue
+        r = _ai_tannin_kv_get(k)
+        if isinstance(r, dict):
+            runs.append(r)
+    sids = sorted({int(it["sid"]) for r in runs for it in (r.get("items") or [])} | set(_ai_tannin_group_of(cfg)))
+    names = {}
+    if sids:
+        conn = db()
+        try:
+            c = conn.cursor()
+            for i in range(0, len(sids), 500):
+                part = sids[i:i + 500]
+                c.execute(f"SELECT id, name, grade FROM students WHERE id IN ({','.join('?' * len(part))})", part)
+                for x in c.fetchall():
+                    names[int(x["id"])] = {"name": x["name"] or "", "grade": x["grade"] or ""}
+        finally:
+            conn.close()
+    return {"ok": True, "version": 1, "cfg": cfg, "runs": runs, "students": {str(k): v for k, v in names.items()},
+            "hours": list(_AI_TANNIN_HOURS)}
+
+
+@app.post("/api/admin/ai-tannin")
+def admin_ai_tannin_post(payload: dict, authorization: Optional[str] = Header(None)):
+    """🧑‍🏫 AI 担任の操作 (管理者だけ)。action: save_cfg {mode, targets} / run_now / approve {key, idx:[…]} / reject {key, idx:[…]}。"""
+    _verify_admin_required(authorization)
+    action = str((payload or {}).get("action") or "")
+    if action == "save_cfg":
+        cur = _ai_tannin_cfg()
+        mode = str(payload.get("mode") or cur["mode"])
+        if mode not in ("off", "review", "live"):
+            raise HTTPException(status_code=400, detail="mode は off / review / live")
+        tg = payload.get("targets") if isinstance(payload.get("targets"), dict) else cur["targets"]
+        clean = {}
+        for g in ("A", "B", "C"):
+            ids = []
+            for x in (tg.get(g) or []):
+                try:
+                    ids.append(int(x))
+                except (TypeError, ValueError):
+                    raise HTTPException(status_code=400, detail=f"{g} の生徒番号が数字ではありません")
+            clean[g] = sorted(set(ids))[:500]
+        _ai_tannin_kv_set("ai_tannin_cfg", {"mode": mode, "targets": clean, "updated_at": _utc_naive_iso()})
+        return {"ok": True, "cfg": _ai_tannin_cfg()}
+    if action == "run_now":
+        if _ai_tannin_cfg()["mode"] == "off":
+            raise HTTPException(status_code=409, detail="AI 担任は停止中です (モードを確認モードにしてください)")
+        if _AI_TANNIN_RUN_LOCK.locked():
+            raise HTTPException(status_code=409, detail="いま考えている最中です。数分たってから「🔄 読み込む」を押してください")
+        j = _ai_tannin_jst_now()
+        if _ai_tannin_kv_get(f"ai_tannin:run:{j.date().isoformat()}:{j.hour:02d}") is not None:
+            raise HTTPException(status_code=409, detail="この時刻の回はもう考えてあります (下の一覧を見てください)")
+        threading.Thread(target=_ai_tannin_run, kwargs={"full": True if payload.get("full") else None, "source": "button"}, daemon=True).start()
+        return {"ok": True, "started": True}
+    if action in ("approve", "reject"):
+        key = str(payload.get("key") or "")
+        if not key.startswith("ai_tannin:run:"):
+            raise HTTPException(status_code=400, detail="key が不正です")
+        if not isinstance(_ai_tannin_kv_get(key), dict):
+            raise HTTPException(status_code=404, detail="その回が見つかりません")
+        try:
+            idx = sorted({int(x) for x in (payload.get("idx") or [])})
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="idx が不正です")
+        raw_parts = payload.get("parts") or ["advice", "drill"]
+        if not isinstance(raw_parts, list) or not set(raw_parts) <= {"advice", "drill"}:
+            raise HTTPException(status_code=400, detail="parts は advice / drill の配列")
+        parts = set(raw_parts)
+        if action == "approve":
+            if key.split(":")[2] != _ai_tannin_jst_now().date().isoformat():
+                raise HTTPException(status_code=409, detail="前の日の提案は届けられません (今日の回の提案を使ってください)")
+            if not _ai_tannin_send_ok():
+                raise HTTPException(status_code=409, detail="夜 22 時〜朝 7 時は生徒に届けません")
+        done = []
+        for i in idx:
+            with _AI_TANNIN_KV_LOCK:   # 1 件ずつ読み直して印を付けてから実行 (別のタブの ✔ や「今すぐ」と書き合わない)
+                run = _ai_tannin_kv_get(key) or {}
+                items = run.get("items") or []
+                if i >= len(items) or items[i].get("status") != "proposed":
+                    continue
+                it = items[i]
+                it["status"] = "rejected" if action == "reject" else "running"
+                _ai_tannin_kv_set(key, run)
+            if action == "approve":
+                exe = dict(it)
+                if "advice" not in parts:
+                    exe["advice"] = None
+                if "drill" not in parts:
+                    exe["drill"] = None
+                result = _ai_tannin_execute(exe)
+                with _AI_TANNIN_KV_LOCK:
+                    run = _ai_tannin_kv_get(key) or {}
+                    it = (run.get("items") or [])[i]
+                    it["result"], it["status"], it["done_at"] = result, "done", _utc_naive_iso()
+                    _ai_tannin_kv_set(key, run)
+            done.append({"i": i, "status": it["status"], "result": it.get("result")})
+        return {"ok": True, "done": done}
+    raise HTTPException(status_code=400, detail="action が不明です")
 
 @app.get("/api/student/lesson-prints/by-goal")
 def student_lesson_prints_by_goal(

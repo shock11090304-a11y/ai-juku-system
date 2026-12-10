@@ -525,6 +525,7 @@
             <button type="button" class="tb-btn hub-btn" data-hub-target="classBriefSection" data-hub-label="🗓 今日の授業ブリーフ (未提出・前回の授業から出した人・誤答の多い3問)" title="授業の前に 1 分: クラスごとの未提出・前回の授業から出した人・誤答の多い 3 問 (📺 で問題だけを画面共有)"><span class="tb-icon">🗓</span><span class="tb-label">今日の授業</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weeklyAiSection" data-hub-label="📨 週次レポートの AI コメント (確認)" title="日曜 16 時に Opus 5.5 が作る保護者向けコメントを読んで、19 時の送信の前に承認します"><span class="tb-icon">📨</span><span class="tb-label">週次AIコメント</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weeklyPlanSection" data-hub-label="🗓 今週の学習の進め方 (AI・確認)" title="日曜 20 時に Opus 5.5 が作る生徒ごとの「今週の学習の進め方」を読んで、承認するとアプリのメッセージで配ります"><span class="tb-icon">🗓</span><span class="tb-label">学習の進め方</span></button>
+            <button type="button" class="tb-btn hub-btn" data-hub-target="aiTanninSection" data-hub-label="🧑‍🏫 AI担任 (本番)" title="毎日 7・10・13・16・19 時に Opus 5.5 が対象の生徒ごとにアドバイスと問題を考えます。確認モードの間は ✔ したものだけ届きます"><span class="tb-icon">🧑‍🏫</span><span class="tb-label">AI担任</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="rosterSection" data-hub-label="📋 生徒ロスター (課金状況)"><span class="tb-icon">📋</span><span class="tb-label">生徒ロスター</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="weaknessHeatmapSection" data-hub-label="🎯 全生徒弱点ヒートマップ"><span class="tb-icon">🎯</span><span class="tb-label">弱点ヒートマップ</span></button>
             <button type="button" class="tb-btn hub-btn" data-hub-target="homeworkStatusSection" data-hub-label="📚 宿題 実施状況"><span class="tb-icon">📚</span><span class="tb-label">宿題状況</span></button>
@@ -638,6 +639,35 @@
         <b style="color:#fcd34d;">確認モード</b>の間は、<b>「承認して配る」を押した週だけ</b>アプリのメッセージで届きます (押さなければ配りません)。気になる生徒は「× この生徒には配らない」で外せます。
       </div>
       <div id="wpResult"><div style="color:#71717a;font-size:0.8rem;">「🔄 読み込む」を押してください。</div></div>
+    </section>
+
+    <section id="aiTanninSection" style="margin: 1.5rem 0; padding: 1.2rem; background: rgba(250,204,21,0.05); border: 1px solid rgba(250,204,21,0.32); border-radius: 14px;">
+      <h2 style="font-size:1.15rem;color:#fde68a;margin:0 0 0.6rem;">🧑‍🏫 AI担任 (本番) <span style="font-size:0.72rem;color:#94a3b8;font-weight:400;">(毎日 7・10・13・16・19 時に、生徒ごとのアドバイスと問題を考える)</span></h2>
+      <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.5rem;font-size:0.8rem;">
+        <button type="button" onclick="atLoad()" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🔄 読み込む</button>
+        <button type="button" onclick="atRunNow()" title="次の時刻を待たずに今すぐ考えます (全員を見ます・数分かかります)" style="background:rgba(148,163,184,0.12);color:#cbd5e1;border:1px solid #475569;padding:0.35rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;cursor:pointer;">🛠 今すぐ考える</button>
+        <span id="atMsg" style="font-size:0.76rem;"></span>
+      </div>
+      <div style="font-size:0.74rem;color:#a1a1aa;line-height:1.65;margin-bottom:0.55rem;">
+        対象の生徒ごとに、Opus 5.5 が学習データを読んで「いま言う意味があるアドバイス」と「弱点の問題 (レビュー済みの単元から)」を考えます (名前は AI に渡していません)。
+        <b style="color:#fcd34d;">確認モード</b>の間は、下の一覧で <b>✔ した分だけ</b>生徒に届きます。<b>自動</b>にすると考えたその場で届きます。
+        アドバイスは 1 日 1 通まで・AI担任の問題は未提出がある間は足さない・1 週 4 本まで・夜 22 時〜朝 7 時は届けません。Mac の予約タスク「AI担任」が配った分・送った分も数えるので、同時に動いても二重にはなりません。質問への返事はまだ Mac の予約タスクです。
+      </div>
+      <details id="atCfgBox" style="background:rgba(0,0,0,0.18);border-radius:8px;padding:0.5rem 0.7rem;margin-bottom:0.6rem;">
+        <summary style="cursor:pointer;font-size:0.8rem;color:#e2e8f0;font-weight:700;">⚙️ モードと対象の生徒</summary>
+        <div style="margin-top:0.5rem;font-size:0.78rem;color:#cbd5e1;display:grid;gap:0.45rem;">
+          <label>モード:
+            <select id="atMode" style="background:#111827;color:#e5e7eb;border:1px solid #475569;border-radius:6px;padding:0.2rem 0.4rem;">
+              <option value="off">停止</option><option value="review">確認モード (✔ した分だけ届く)</option><option value="live">自動 (その場で届く)</option>
+            </select></label>
+          <label>A 問題とアドバイス (生徒番号をカンマ区切り)<textarea id="atA" rows="2" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #475569;border-radius:6px;"></textarea></label>
+          <label>B 問題とアドバイス<textarea id="atB" rows="2" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #475569;border-radius:6px;"></textarea></label>
+          <label>C アドバイスだけ (AIなし枠)<textarea id="atC" rows="2" style="width:100%;background:#111827;color:#e5e7eb;border:1px solid #475569;border-radius:6px;"></textarea></label>
+          <div><button type="button" onclick="atSaveCfg()" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.3rem 0.8rem;border-radius:8px;font-size:0.78rem;font-weight:800;cursor:pointer;">💾 保存</button>
+          <span id="atCfgMsg" style="font-size:0.74rem;margin-left:0.4rem;"></span></div>
+        </div>
+      </details>
+      <div id="atResult"><div style="color:#71717a;font-size:0.8rem;">「🔄 読み込む」を押してください。</div></div>
     </section>
 
     <!-- 🎯 全生徒弱点ヒートマップ (2026-05-13 Task 3) - 教材作成優先度の意思決定支援 -->
@@ -16596,6 +16626,141 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     try {
       var _wpHub = document.querySelector('#ceoHubMenu [data-hub-target="weeklyPlanSection"]');
       if (_wpHub) _wpHub.addEventListener('click', function () { wpLoad(); });
+    } catch (_) {}
+  })();
+  </script>
+  <script>
+  // 🧑‍🏫 AI担任 (本番・2026-12-10)。設定と提案の一覧・✔ / × (確認モード)。名前は塾長の画面だけ。
+  (function () {
+    var AT_URL = '/api/admin/ai-tannin';
+    var _atData = null, _atBusy = false;
+    function _atE(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+    function _atMsg(h) { var el = document.getElementById('atMsg'); if (el) el.innerHTML = h || ''; }
+    function _atJst(s) {
+      if (!s) return '';
+      var t = String(s).replace(' ', 'T'); if (!/([zZ]|[+-]\d\d:?\d\d)$/.test(t)) t += 'Z';
+      var d = new Date(t); if (isNaN(d.getTime())) return '';
+      return d.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+    var MODE_JA = { off: '⏸ 停止', review: '🟡 確認モード', live: '🟢 自動' };
+    function _atResultJa(r) {
+      if (!r) return '';
+      var parts = [];
+      function one(label, v) {
+        if (!v) return;
+        var t = String(v);
+        var ja = t.indexOf('sent') === 0 ? '届けた' : t === 'refused' ? '配れなかった (枠・学年・在庫)' : t.indexOf('skipped:already_today') === 0 ? '今日はもう送ってあった'
+          : t === 'skipped:night' ? '夜なので止めた' : t === 'skipped:busy' ? '別の処理と重なったので止めた'
+          : t.indexOf('skipped:rules') === 0 ? '決まりで止めた (未提出あり等)' : t.indexOf('skipped') === 0 ? '飛ばした' : '失敗 (' + t + ')';
+        parts.push(label + ': ' + ja);
+      }
+      one('問題', r.drill); one('アドバイス', r.advice);
+      if (r.line) parts.push('LINE: ' + ({ sent: '送った', not_linked: '未連携', quota_low: '残り少なく止めた', failed: '失敗', not_configured: '未設定' }[r.line] || r.line));
+      return parts.join(' / ');
+    }
+    function _atRender(d) {
+      _atData = d;
+      var cfg = d.cfg || {}, tg = cfg.targets || {};
+      var sel = document.getElementById('atMode'); if (sel) sel.value = cfg.mode || 'review';
+      ['A', 'B', 'C'].forEach(function (g) { var t = document.getElementById('at' + g); if (t && document.activeElement !== t) t.value = (tg[g] || []).join(', '); });
+      var st = d.students || {};
+      var nT = (tg.A || []).length + (tg.B || []).length + (tg.C || []).length;
+      var head = '<div style="font-size:0.8rem;color:#e2e8f0;margin-bottom:0.5rem;">モード: <b>' + _atE(MODE_JA[cfg.mode] || cfg.mode) + '</b> ・ 対象 ' + nT + ' 名 (A ' + (tg.A || []).length + ' / B ' + (tg.B || []).length + ' / C ' + (tg.C || []).length + ')'
+        + (nT ? '' : ' <span style="color:#fbbf24;">← ⚙️ で対象の生徒を入れるまで何もしません</span>') + '</div>';
+      var html = (d.runs || []).map(function (run) {
+        var items = run.items || [];
+        var pend = items.map(function (it, i) { return it.status === 'proposed' ? i : -1; }).filter(function (i) { return i >= 0; });
+        var rows = items.map(function (it, i) {
+          var who = st[String(it.sid)] || {};
+          var stJa = { running: '<span style="color:#94a3b8;">届けています…</span>', proposed: '<span style="color:#fbbf24;">✔ 待ち</span>', done: '<span style="color:#86efac;">実行済み</span>', rejected: '<span style="color:#a1a1aa;">× 送らない</span>' }[it.status] || _atE(it.status);
+          var dr = it.drill ? '<div style="margin-top:0.3rem;font-size:0.78rem;color:#fde68a;">📝 問題: ' + _atE(it.drill.title) + ' <span style="color:#a1a1aa;">(' + _atE(it.drill.subject) + '・' + _atE((it.drill.levels || []).join('+')) + '・この単元 ' + _atE(it.drill.acc) + '%) ' + _atE(it.drill.reason) + '</span></div>' : '';
+          var ad = it.advice ? '<div style="margin-top:0.3rem;font-size:0.74rem;color:#a1a1aa;">きっかけ: ' + _atE(it.advice.trigger) + '</div><div style="font-size:0.8rem;color:#e5e7eb;line-height:1.6;white-space:pre-wrap;margin-top:0.2rem;padding:0.4rem 0.6rem;background:rgba(0,0,0,0.2);border-radius:6px;">' + _atE(it.advice.body) + '</div>' : '';
+          var btns = it.status === 'proposed'
+            ? '<button type="button" data-at-act="approve" data-at-key="' + _atE(run.key) + '" data-at-idx="' + i + '" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;font-weight:800;cursor:pointer;">✔ 届ける</button> '
+              + '<button type="button" data-at-act="reject" data-at-key="' + _atE(run.key) + '" data-at-idx="' + i + '" style="background:rgba(239,68,68,0.12);color:#fecaca;border:1px solid rgba(239,68,68,0.45);padding:0.2rem 0.6rem;border-radius:6px;font-size:0.74rem;cursor:pointer;">× 送らない</button>'
+            : '<span style="font-size:0.74rem;color:#94a3b8;">' + _atE(_atResultJa(it.result)) + '</span>';
+          return '<div style="border-top:1px solid rgba(148,163,184,0.18);padding:0.55rem 0;">'
+            + '<div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;font-size:0.82rem;"><b style="color:#fff;">#' + Number(it.sid) + ' ' + _atE(who.name || '') + '</b><span style="color:#94a3b8;">' + _atE(who.grade || '') + ' ・ ' + _atE(it.group) + '</span>' + stJa + btns + '</div>'
+            + dr + ad + '</div>';
+        }).join('');
+        return '<div style="margin:0.6rem 0 1rem;"><div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;font-size:0.82rem;color:#cbd5e1;"><b>' + _atE(_atJst(run.at)) + ' の回</b>'
+          + '<span style="color:#94a3b8;">見た ' + Number(run.looked || 0) + ' 名・提案 ' + items.length + ' 件' + (run.errors ? '・失敗 ' + Number(run.errors) : '') + (run.mode === 'live' ? '・自動で実行' : '') + '</span>'
+          + (pend.length ? '<button type="button" data-at-act="approve" data-at-key="' + _atE(run.key) + '" data-at-idx="' + pend.join(',') + '" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.2rem 0.7rem;border-radius:6px;font-size:0.74rem;font-weight:800;cursor:pointer;">✔ この回の ' + pend.length + ' 件をまとめて届ける</button>' : '')
+          + '</div>' + (rows || '<div style="color:#71717a;font-size:0.78rem;">この回は送る意味のある生徒がいませんでした。</div>') + '</div>';
+      }).join('');
+      var out = document.getElementById('atResult');
+      if (out) out.innerHTML = head + (html || '<div style="color:#71717a;font-size:0.8rem;">直近 2 日の回はまだありません。</div>');
+    }
+    async function atLoad() {
+      if (!window.AdminAuth || typeof window.AdminAuth.fetch !== 'function') { _atMsg('<span style="color:#fca5a5;">ログインしてから開いてください</span>'); return; }
+      _atMsg('<span style="color:#94a3b8;">⏳ 読み込み中…</span>');
+      try {
+        var res = await window.AdminAuth.fetch(AT_URL);
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok || !d || !d.version) { _atMsg('<span style="color:#fbbf24;">' + (res.status === 404 || res.status === 405 ? 'サーバの反映待ちです' : _atE((d && d.detail) || ('読み込めませんでした (' + res.status + ')'))) + '</span>'); return; }
+        _atRender(d); _atMsg('');
+      } catch (e) { _atMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+    }
+    function _atIds(id) { return String((document.getElementById(id) || {}).value || '').split(/[\s,、，]+/).filter(Boolean); }
+    async function atSaveCfg() {
+      var m = document.getElementById('atCfgMsg');
+      var mode = (document.getElementById('atMode') || {}).value || 'review';
+      var tg = { A: _atIds('atA'), B: _atIds('atB'), C: _atIds('atC') };
+      var bad = [].concat(tg.A, tg.B, tg.C).filter(function (x) { return !/^\d+$/.test(x); });
+      if (bad.length) { if (m) m.innerHTML = '<span style="color:#fca5a5;">数字でない番号: ' + _atE(bad.slice(0, 3).join(' ')) + '</span>'; return; }
+      if (mode === 'live' && !confirm('自動にすると、AI が考えたアドバイスと問題が確認なしで生徒に届きます。Mac の予約タスク「AI担任」の問題配信とアドバイスは止めてください (止めなくても二重にはなりませんが、両方の文が混ざります)。自動にしますか？')) return;
+      try {
+        var res = await window.AdminAuth.fetch(AT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'save_cfg', mode: mode, targets: tg }) });
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok) { if (m) m.innerHTML = '<span style="color:#fca5a5;">' + _atE((d && d.detail) || ('保存できませんでした (' + res.status + ')')) + '</span>'; return; }
+        if (m) m.innerHTML = '<span style="color:#86efac;">✅ 保存しました</span>';
+        atLoad();
+      } catch (e) { if (m) m.innerHTML = '<span style="color:#fca5a5;">通信に失敗しました</span>'; }
+    }
+    async function atRunNow() {
+      if (_atBusy) return;
+      if (!confirm('今すぐ対象の生徒全員について考えます (AI を生徒の数だけ呼びます・数分かかります)。よろしいですか？')) return;
+      _atBusy = true;
+      try {
+        var res = await window.AdminAuth.fetch(AT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'run_now', full: true }) });
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok) { _atMsg('<span style="color:#fbbf24;">' + _atE((d && d.detail) || ('始められませんでした (' + res.status + ')')) + '</span>'); return; }
+        _atMsg('<span style="color:#94a3b8;">⏳ 考えています。数分たってから「🔄 読み込む」を押してください。</span>');
+      } catch (e) { _atMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+      finally { _atBusy = false; }
+    }
+    async function atAct(action, key, idx) {
+      if (_atBusy) return;
+      if (action === 'approve' && !confirm((idx.length > 1 ? idx.length + ' 件' : 'この 1 件') + 'を生徒に届けます (取り消せません)。よろしいですか？')) return;
+      _atBusy = true;
+      var sec = document.getElementById('aiTanninSection');
+      if (sec) Array.prototype.forEach.call(sec.querySelectorAll('button'), function (b) { b.disabled = true; b.style.opacity = '0.5'; });
+      _atMsg('<span style="color:#94a3b8;">⏳ ' + (action === 'approve' ? '届けています…' : '保存しています…') + '</span>');
+      try {
+        var res = await window.AdminAuth.fetch(AT_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: action, key: key, idx: idx }) });
+        var d = null; try { d = await res.json(); } catch (_) { d = null; }
+        if (!res.ok) { _atMsg('<span style="color:#fca5a5;">' + _atE((d && d.detail) || ('失敗しました (' + res.status + ')')) + '</span>'); }
+        else { _atMsg(''); }
+      } catch (e) { _atMsg('<span style="color:#fca5a5;">通信に失敗しました</span>'); }
+      finally {
+        _atBusy = false;
+        if (sec) Array.prototype.forEach.call(sec.querySelectorAll('button'), function (b) { b.disabled = false; b.style.opacity = ''; });
+        atLoad();
+      }
+    }
+    window.atLoad = atLoad; window.atSaveCfg = atSaveCfg; window.atRunNow = atRunNow; window.atAct = atAct;
+    try {
+      var _atOut = document.getElementById('atResult');
+      if (_atOut) _atOut.addEventListener('click', function (ev) {
+        var b = ev.target && ev.target.closest ? ev.target.closest('button[data-at-act]') : null;
+        if (!b) return;
+        var idx = String(b.getAttribute('data-at-idx') || '').split(',').filter(function (x) { return /^\d+$/.test(x); }).map(Number);
+        if (idx.length) atAct(b.getAttribute('data-at-act'), b.getAttribute('data-at-key') || '', idx);
+      });
+    } catch (_) {}
+    try {
+      var _atHub = document.querySelector('#ceoHubMenu [data-hub-target="aiTanninSection"]');
+      if (_atHub) _atHub.addEventListener('click', function () { atLoad(); });
     } catch (_) {}
   })();
   </script>
