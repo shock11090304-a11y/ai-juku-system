@@ -9821,7 +9821,7 @@ _AI_TANNIN_MAX_ADVICE = 15   # 1 回に送るアドバイスの上限 (SKILL 5 �
 _AI_TANNIN_MAX_DRILL = 10    # 1 回に配る問題の上限
 _AI_TANNIN_RUN_LOCK = threading.Lock()
 _AI_TANNIN_EXEC_LOCK = threading.Lock()
-_AI_TANNIN_BANNED = re.compile(r"AI|ＡＩ|エーアイ|人工知能|塾長|料金|月謝|退塾|解約|面談|クラス変更|保護者|お父さん|お母さん|親御|他の生徒|ほかの生徒|正解は|必ず合格|確実に合格|保証")
+_AI_TANNIN_BANNED = re.compile(r"AI|ＡＩ|エーアイ|人工知能|塾長|料金|月謝|退塾|解約|面談|クラス変更|保護者|ID ?[0-9]|ＩＤ|お父さん|お母さん|親御|他の生徒|ほかの生徒|正解は|必ず合格|確実に合格|保証")
 _AI_TANNIN_KV_LOCK = threading.Lock()   # 回の記録 (kv) の読み書き・プロセス内
 _AI_TANNIN_MAX_LOOK = 80     # 1 回に AI を呼ぶ人数の上限 (費用の蓋)
 _AI_TANNIN_SEND_HOURS = (7, 22)   # 生徒に届けてよい時間 (JST 7:00〜21:59)
@@ -9906,7 +9906,7 @@ def _ai_tannin_state(sid: int) -> dict:
     d3 = (now - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
     t0, t1 = _ai_tannin_today_utc_bounds()
     st = {"open14": 0, "tannin_open": 0, "tannin_today": 0, "tannin_7d": 0, "units_3d": [], "advice_today": 0,
-          "recent_drills": [], "recent_advice": [], "ai_blocked": True, "band": "", "enrolled": False,
+          "recent_drills": [], "recent_advice": [], "open_units": [], "ai_blocked": True, "band": "", "enrolled": False,
           "last_activity": None}
     conn = db()
     try:
@@ -9927,22 +9927,24 @@ def _ai_tannin_state(sid: int) -> dict:
             "SELECT d.id, d.subject, d.unit, d.title, d.created_by, a.status, a.assigned_at, a.completed_at, a.score_correct, a.score_total "
             "FROM grammar_drill_assignments a JOIN grammar_drills d ON d.id = a.drill_id "
             "WHERE a.student_id = ? AND a.assigned_at >= ? AND COALESCE(d.created_by, '') NOT IN ('diagnostic', 'today_question') "
-            "ORDER BY a.assigned_at DESC", (int(sid), (now - timedelta(days=21)).strftime("%Y-%m-%d %H:%M:%S")))
+            "ORDER BY a.assigned_at DESC", (int(sid), (now - timedelta(days=90)).strftime("%Y-%m-%d %H:%M:%S")))
         for x in c.fetchall():
             at = str(x["assigned_at"] or "")[:19].replace("T", " ")
             done = str(x["status"] or "") == "completed"
             tannin = str(x["created_by"] or "") == "ai_tannin" or str(x["title"] or "").startswith("🧑‍🏫")
-            if not done and at >= d14:
-                st["open14"] += 1
+            if not done:
+                st["open_units"].append(f"{x['subject']}|{x['unit']}")   # 同じ単元の未提出があれば、その単元は出さない
                 if tannin:
-                    st["tannin_open"] += 1
+                    st["tannin_open"] += 1   # AI担任の未提出は古くても数える (SKILL 2 章: 未提出があれば足さない)
+                if at >= d14:
+                    st["open14"] += 1
             if tannin and at >= t0:
                 st["tannin_today"] += 1
             if tannin and at >= d7:
                 st["tannin_7d"] += 1
             if at >= d3:
                 st["units_3d"].append(f"{x['subject']}|{x['unit']}")
-            if len(st["recent_drills"]) < 8:
+            if len(st["recent_drills"]) < 8 and at >= (now - timedelta(days=21)).strftime("%Y-%m-%d %H:%M:%S"):
                 st["recent_drills"].append({
                     "subject": _weekly_subject_label(x["subject"]), "unit": str(x["unit"] or "")[:40],
                     "by_tannin": tannin, "assigned": at[:10], "done": done,
@@ -10039,7 +10041,7 @@ def _ai_tannin_drill_candidates(sid: int, st: dict, inv: dict) -> list:
         subj, unit = r
         if not _drill_subject_band_ok(subj, st.get("band")):
             continue
-        if f"{subj}|{unit}" in (st.get("units_3d") or []):
+        if f"{subj}|{unit}" in (st.get("units_3d") or []) or f"{subj}|{unit}" in (st.get("open_units") or []):
             continue
         acc = float(w["qa_accuracy"])
         levels = _ai_tannin_levels(acc, subj)
@@ -10077,7 +10079,7 @@ def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: boo
         "あなたはオンライン塾の担任です。生徒一人ひとりの専属チューターとして、学習データを読み、いまこの子に言う意味があるときだけ"
         "短いアドバイスを書き、必要なら弱点の問題 (候補の中から 1 つ) を出します。人間の担任が書くように、です・ます調で、やわらかく親しみのある口調。"
         "★書かないこと: 自分が AI であること・塾長の名前や署名・料金・クラス変更・退塾・面談や日程の約束・問題の正解・他の生徒のこと・保護者のこと。"
-        "★材料に無い数字や事実を作らない。生徒の名前は知らされていないので書かない (呼びかけは「〜さん」も使わない)。"
+        "★材料に無い数字や事実を作らない。ドリルや宿題の ID・番号は書かない (単元名と届いた日で呼ぶ)。生徒の名前は知らされていないので書かない (呼びかけは「〜さん」も使わない)。"
         "★言う意味が無いとき (新しい動きが無い・前回と同じことを言うだけになる) は送らない。"
     )
     L = [f"組: {group} (A・B = 問題とアドバイス / C = アドバイスだけ)",

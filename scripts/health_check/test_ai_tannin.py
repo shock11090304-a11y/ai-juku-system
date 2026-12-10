@@ -189,6 +189,17 @@ def main():
     check("在籍していない生徒は考えない", mod._ai_tannin_plan_student(gone, "A", inv) is None and len(calls) == n0)
     check("在籍していない生徒には実行しない", mod._ai_tannin_execute({"sid": gone, "advice": {"body": "a\nb", "trigger": ""}, "drill": None})["advice"].startswith("skipped"))
     dr = {"subject": "english", "unit": "時制", "levels": ["standard"], "passage": False, "title": "🧑‍🏫 時制（あなた向け・10問・〆1/1）"}
+    od = make_student(mod, "架空 古い", "old@example.invalid", grade="高校2年"); weak_(od)
+    mod._ai_tannin_execute({"sid": od, "advice": None, "drill": dr})
+    conn = mod.db(); c = conn.cursor()
+    c.execute("UPDATE grammar_drill_assignments SET assigned_at = ? WHERE student_id = ?",
+              ((mod.datetime.now(mod.timezone.utc) - mod.timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S"), od))
+    conn.commit(); conn.close()
+    sto = mod._ai_tannin_state(od)
+    check("30 日前の AI担任の未提出も数える (古くても足さない)", sto["tannin_open"] == 1 and sto["open14"] == 0, sto)
+    check("同じ単元の未提出がある単元は候補にしない", mod._ai_tannin_drill_candidates(od, sto, inv) == [])
+    p3 = mod._ai_tannin_parse({"content": [{"type": "text", "text": json.dumps({"advice": {"send": True, "body": "現在完了の宿題（ID1095）を出しましょう。\n最初の3問だけで大丈夫です。"}}, ensure_ascii=False)}]}, 0, False, True)
+    check("ドリルの ID を書いた本文は捨てる", p3 is not None and p3["advice"] is None, p3)
     check("実行の直前: AI担任の未提出があれば配らない", mod._ai_tannin_execute({"sid": a, "advice": None, "drill": dr})["drill"] == "skipped:rules")
     check("実行の直前: 学年の区分が違えば配らない", mod._ai_tannin_execute({"sid": ju, "advice": None, "drill": dr})["drill"] == "skipped:rules")
     # LINE: 月の上限 1000 通未満なら、この回に問題を配った子だけ
