@@ -28,6 +28,11 @@
       fetch に渡さない・送る前に Railway 直の GET /api/health で 1 回だけ到達確認 (ヘッダなし・失敗 / ok でない / 5 秒で返らない
       → このページの間は同じオリジン・確かめ直さない)・Railway 直がすぐ失敗 (10 秒以内の TypeError) したら同じオリジンで 1 回だけ
       やり直す・10 秒より後の失敗とタイムアウトはやり直さない (二重に作らない)
+  [14] 🆕 2026-12-10 塾長決定「案2」: Claude (Sonnet 5.5) を先に・駄目なら Gemini (env AI_PLANNING_CLAUDE_FIRST・既定 ON)。
+      ギャップ分析・弱点プリント: Claude で答えられたら Gemini を呼ばない・_deadline_s (降格込みの上限) と _no_provider_fallback
+      (Gemini には自分で回す = 二重に回さない)・Claude が駄目なら Gemini (kind=…_gemini_fallback・cap 付き)・429 はそのまま・
+      両方駄目なら 503・Gemini の鍵が無くても Claude で作れる。塾長の下書き・SNS 投稿も Claude が先・画面が gemini-* を
+      指定しても /api/ai/call は Claude で答える。[1]〜[11] は従来の順 (AI_PLANNING_CLAUDE_FIRST=0) を見る。
   [13] ギャップ分析のモーダル: 古い要求の答えは捨てる (新しい分析を上書きしない)・閉じた (× / 背景 / Esc) 後に届いた答えでは
       開き直さない・開いた直後 0.8 秒の背景クリックと中身のクリックでは閉じない・新しい要求の読み込み中は開く
 
@@ -350,6 +355,7 @@ def main():
     print("🩹 AI ギャップ分析の降格 回帰テスト\n")
     mod = load_main()
     MOD = mod
+    os.environ["AI_PLANNING_CLAUDE_FIRST"] = "0"   # [1]〜[11] は従来の順 (Gemini → Sonnet)。[14] で既定 (Claude 先) を見る
     from fastapi.testclient import TestClient
     client = TestClient(mod.app)
     gem, son = FakeGemini(), FakeSonnet()
@@ -630,6 +636,7 @@ def main():
           and ro(default_s=600) == {"request_options": {"timeout": 600}} and "retry" not in str(ro({"_timeout_s": 300})), (ro({}), ro({"_timeout_s": 300})))
     check("壊れた cap は無視 (今までと同じ)", ro({"_timeout_cap_s": "x"}) == ro({}), ro({"_timeout_cap_s": "x"}))
 
+    claude_first_checks(mod, client, gem, son, sid, tok, cid, WS)
     js_checks(js)
     print()
     if FAILURES:
@@ -639,6 +646,112 @@ def main():
         return 1
     print("✅ ALL PASS")
     return 0
+
+
+def claude_first_checks(mod, client, gem, son, sid, tok, cid, WS):
+    print("\n[14] 案2: Claude (Sonnet 5.5) を先に・駄目なら Gemini (AI_PLANNING_CLAUDE_FIRST 既定 ON)")
+    os.environ.pop("AI_PLANNING_CLAUDE_FIRST", None)
+    mod.GEMINI_API_KEY = "test-gemini"
+    mod.ANTHROPIC_API_KEY = "test-anthropic"
+    check("既定は ON・0/false/off/no で OFF", mod._ai_planning_claude_first()
+          and all(not (os.environ.__setitem__("AI_PLANNING_CLAUDE_FIRST", v) or mod._ai_planning_claude_first())
+                  for v in ("0", "false", "OFF", "no")))
+    os.environ.pop("AI_PLANNING_CLAUDE_FIRST", None)
+
+    def gap(gmode="ok", smode="ok"):
+        mod._RATE_LIMIT_STORE.clear()
+        gem.calls.clear(); son.calls.clear()
+        gem.mode, son.mode = gmode, smode
+        gem.reply = REPLY; son.reply = REPLY
+        return client.post(f"/api/curricula/{cid}/gap-analyze", headers=tok)
+
+    r = gap()
+    sc = son.calls[0] if son.calls else {"body": {}}
+    check("ギャップ分析: Claude で 200・Gemini は呼ばない", r.status_code == 200 and gem.calls == []
+          and r.json().get("model") == "fake-sonnet", r.text)
+    check("Claude: claude-sonnet-5-5・kind=curr_gap_analyze・student_id・_deadline_s・Gemini へは落とさない",
+          sc["body"].get("model") == "claude-sonnet-5-5" and sc.get("kind") == "curr_gap_analyze" and sc.get("student_id") == sid
+          and int(sc["body"].get("_deadline_s") or 0) >= 60 and sc["body"].get("_no_provider_fallback") is True
+          and "response_format" not in sc["body"], sc)
+    for sm in ("fail503", "boom", "garbage"):
+        r = gap("ok", sm)
+        gc = gem.calls[0] if gem.calls else {"body": {}, "kind": ""}
+        check(f"Claude={sm} → Gemini で 200 (kind=curr_gap_analyze_gemini_fallback・cap 付き)",
+              r.status_code == 200 and r.json().get("model") == "fake-gemini" and gc["kind"] == "curr_gap_analyze_gemini_fallback"
+              and int(gc["body"].get("_timeout_cap_s") or 0) > 0, (r.text, gc.get("kind")))
+    r = gap("truncated", "fail503")
+    check("両方駄目 → 503・内部の文を出さない", r.status_code == 503 and "secret-internal-detail" not in r.text, r.text)
+    r = gap("ok", "fail429")
+    check("Claude の 429 はそのまま (Gemini を呼ばない)", r.status_code == 429 and gem.calls == [], r.text)
+    mod.GEMINI_API_KEY = ""
+    r = gap()
+    check("Gemini の鍵が無くても Claude で 200", r.status_code == 200 and gem.calls == [], r.text)
+    r = gap("ok", "fail503")
+    check("Gemini の鍵が無く Claude が駄目 → 503", r.status_code == 503 and gem.calls == [], r.text)
+    mod.GEMINI_API_KEY = "test-gemini"
+
+    def ws(gmode="ok", smode="ok"):
+        mod._RATE_LIMIT_STORE.clear()
+        gem.calls.clear(); son.calls.clear()
+        gem.mode, son.mode = gmode, smode
+        gem.reply = WS; son.reply = WS
+        return client.post("/api/weak-points/generate-worksheet",
+                           json={"subject": "英語", "topic": "関係詞", "num_problems": 8}, headers=tok)
+    r = ws()
+    j = r.json() if r.status_code == 200 else {}
+    check("弱点プリント: Claude で 200・Gemini は呼ばない・壊れた問題は捨てる",
+          r.status_code == 200 and gem.calls == [] and j.get("model") == "fake-sonnet"
+          and [p.get("question") for p in (j.get("worksheet") or j).get("problems", [])] == ["Q1", "Q3"], r.text[:300])
+    r = ws("ok", "fail503")
+    check("弱点プリント: Claude が駄目 → Gemini で 200", r.status_code == 200 and r.json().get("model") == "fake-gemini"
+          and gem.calls and gem.calls[0]["kind"].endswith("_gemini_fallback"), r.text[:200])
+
+    # 塾長の下書き (admin_ai_draft)
+    atok = {"Authorization": "Bearer " + mod._sign_admin_token()["token"]}
+    orig_son_reply = son.reply
+
+    def draft(gmode="ok", smode="ok"):
+        mod._RATE_LIMIT_STORE.clear()
+        gem.calls.clear(); son.calls.clear()
+        gem.mode, son.mode = gmode, smode
+        gem.reply = {"x": 1}; son.reply = {"x": 1}
+        return client.post("/api/admin/ai-draft", json={"kind": "reply_draft", "context": "宿題の提出について"}, headers=atok)
+    r = draft()
+    sc = son.calls[0] if son.calls else {"body": {}}
+    check("塾長の下書き: Claude (claude-sonnet-5-5) で 200・Gemini は呼ばない", r.status_code == 200 and gem.calls == []
+          and sc["body"].get("model") == "claude-sonnet-5-5" and sc.get("kind") == "admin_reply_draft", r.text[:200])
+    r = draft("ok", "fail503")
+    check("塾長の下書き: Claude が駄目 → Gemini で 200", r.status_code == 200 and len(gem.calls) == 1, r.text[:200])
+    r = draft("ok", "fail429")
+    check("塾長の下書き: 429 はそのまま", r.status_code == 429 and gem.calls == [], r.text[:200])
+    son.reply = orig_son_reply
+
+    # SNS 投稿 (_call_ai_safe task_type=daily_sns)
+    gem.calls.clear(); son.calls.clear(); gem.mode = son.mode = "ok"
+    mod._call_ai_safe({"model": "claude-sonnet-4-6", "max_tokens": 100, "system": "s",
+                       "messages": [{"role": "user", "content": "x"}]}, task_type="daily_sns")
+    check("SNS 投稿: Claude を先に (Gemini を呼ばない)", gem.calls == [] and len(son.calls) == 1, (gem.calls, son.calls))
+    os.environ["AI_PLANNING_CLAUDE_FIRST"] = "0"
+    gem.calls.clear(); son.calls.clear()
+    mod._call_ai_safe({"model": "claude-sonnet-4-6", "max_tokens": 100, "system": "s",
+                       "messages": [{"role": "user", "content": "x"}]}, task_type="daily_sns")
+    check("SNS 投稿: OFF なら従来どおり Gemini が先", len(gem.calls) == 1 and son.calls == [], (gem.calls, son.calls))
+    gem.calls.clear(); son.calls.clear()
+    mod._call_ai_safe({"model": "claude-sonnet-4-6", "max_tokens": 100, "system": "s",
+                       "messages": [{"role": "user", "content": "x"}]}, task_type="classify")
+    check("ほかの Gemini 先のタスク (classify) は変えない", len(gem.calls) == 1 and son.calls == [], (gem.calls, son.calls))
+    os.environ.pop("AI_PLANNING_CLAUDE_FIRST", None)
+    gem.calls.clear(); son.calls.clear()
+    mod._call_ai_safe({"model": "claude-sonnet-4-6", "max_tokens": 100, "system": "s",
+                       "messages": [{"role": "user", "content": "x"}]}, task_type="classify")
+    check("ON でも classify は Gemini が先のまま", len(gem.calls) == 1 and son.calls == [], (gem.calls, son.calls))
+
+    # /api/ai/call: 画面が gemini-* を指定しても Claude で答える (mypage の学習計画・参考書のおすすめ)
+    src = open(os.path.join(REPO, "server", "main.py"), encoding="utf-8").read()
+    i = src.find('if (payload.model or "").startswith("gemini-") and _ai_planning_claude_first() and ANTHROPIC_API_KEY:')
+    check("/api/ai/call: gemini-* の指定を claude-sonnet-5-5 に差し替える (Claude 優先のときだけ)",
+          i > 0 and 'payload.model = "claude-sonnet-5-5"' in src[i:i + 300] and 'body["model"] = "claude-sonnet-5-5"' in src[i:i + 300])
+    os.environ["AI_PLANNING_CLAUDE_FIRST"] = "0"
 
 
 if __name__ == "__main__":

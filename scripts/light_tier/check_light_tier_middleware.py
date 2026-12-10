@@ -278,6 +278,8 @@ if True:
         ok(r.status_code == 429, f"★curriculum 2回目 → 429 (月1回が効く) → {r.status_code}")
 
         # (4) ★model='gemini-*' でも添削を数える (_call_anthropic_safe を通らない経路)。体験中なので体験の枠
+        #   2026-12-10 案2: 既定では gemini-* の指定を Claude に差し替える → Gemini 分岐はその env を切ったときの経路として見る
+        os.environ["AI_PLANNING_CLAUDE_FIRST"] = "0"
         before = _counters(G).get((main._LIGHT_ESSAY_FEATURE, main._LIGHT_TRIAL_PERIOD), 0)
         r = client.post("/api/ai/call",
                         json={"system": "s", "kind": "essay", "model": "gemini-2.5-flash",
@@ -290,6 +292,20 @@ if True:
         # ★「本当に Gemini 分岐を通ったか」を別軸で確かめる。通っていなければ
         #   Anthropic フォールバックを測っているだけで、この検査は無意味になる。
         ok(_gemini_calls["n"] == 1, "★Gemini 分岐を実際に通った (フォールバックではない)")
+        os.environ.pop("AI_PLANNING_CLAUDE_FIRST", None)
+
+        # (4b) 案2 の既定 (Claude 優先): gemini-* を指定しても Claude で答え、添削は同じく +1
+        before = _counters(G).get((main._LIGHT_ESSAY_FEATURE, main._LIGHT_TRIAL_PERIOD), 0)
+        _g0 = _gemini_calls["n"]
+        _sent_models.clear()
+        r = client.post("/api/ai/call",
+                        json={"system": "s", "kind": "essay", "model": "gemini-2.5-flash",
+                              "messages": [{"role": "user", "content": "hi"}]},
+                        headers=HG)
+        after = _counters(G).get((main._LIGHT_ESSAY_FEATURE, main._LIGHT_TRIAL_PERIOD), 0)
+        ok(r.status_code == 200 and after == before + 1 and _gemini_calls["n"] == _g0
+           and _sent_models and all(m.startswith("claude-") for m in _sent_models),
+           f"★Claude 優先 (案2): gemini-* 指定でも Claude で答え、添削 +1 ({before}→{after} status={r.status_code} 送ったモデル={_sent_models})")
 
         # (5) ★なりすまし (塾長の確認入室) は消費しない
         before = _counters(G).get((main._LIGHT_ESSAY_FEATURE, main._LIGHT_TRIAL_PERIOD), 0)

@@ -15712,7 +15712,12 @@ def _call_ai_safe(body: dict, *, task_type: str = "default", kind: str = None,
     kind = kind or task_type
 
     # 1) Gemini-first パス (低 stake タスク)
-    if task_type in _GEMINI_FIRST_TASKS and GEMINI_API_KEY:
+    #   🆕 [2026-12-10 案2] SNS 投稿 (daily_sns) は Claude を先に (env AI_PLANNING_CLAUDE_FIRST=0 で従来どおり Gemini 先)。
+    #   Claude が全部駄目なときは _call_anthropic_safe の Tier 4 が Gemini に回す。
+    _gemini_first = task_type in _GEMINI_FIRST_TASKS
+    if _gemini_first and task_type == "daily_sns" and ANTHROPIC_API_KEY and _ai_planning_claude_first():
+        _gemini_first = False
+    if _gemini_first and GEMINI_API_KEY:
         try:
             return _call_gemini(body, model=GEMINI_MODEL_LIGHT, kind=kind)
         except Exception as e:
@@ -41213,6 +41218,12 @@ def ai_proxy(payload: AIProxyRequest, request: Request, authorization: Optional[
         "messages": payload.messages,
     }
 
+    # 🆕 [2026-12-10 塾長決定「案2」] 画面が gemini-* を指定してきても Claude (Sonnet 5.5) で答える
+    #   (mypage の学習計画・参考書のおすすめ)。Claude が全部駄目なときは _call_anthropic_safe の Tier 4 が Gemini に回す。
+    #   env AI_PLANNING_CLAUDE_FIRST=0 で従来どおり Gemini に直接送る。
+    if (payload.model or "").startswith("gemini-") and _ai_planning_claude_first() and ANTHROPIC_API_KEY:
+        payload.model = "claude-sonnet-5-5"
+        body["model"] = "claude-sonnet-5-5"
     # Gemini ルート: model="gemini-*" を frontend から指定された場合は直接 Gemini を呼ぶ
     # (塾長指示 2026-05-06: コスト削減のため text 系 AI 機能は Gemini に切替)
     # Vision (image) は Gemini route 未対応 → Anthropic に強制 fallback
@@ -70784,6 +70795,12 @@ def _claude_json_repair(data, *, kind: str, student_id=None) -> Optional[dict]:
     return _ai_reply_json_dict(fixed)
 
 
+def _ai_planning_claude_first() -> bool:
+    """🆕 案2 (2026-12-10): 学習計画まわり (ギャップ分析・弱点プリント・カリキュラム生成・計画のおすすめ・塾長の下書き・SNS) を
+    Claude 優先にするか。env AI_PLANNING_CLAUDE_FIRST=0 で従来の Gemini 優先に戻す (呼ぶたびに読む)。"""
+    return os.getenv("AI_PLANNING_CLAUDE_FIRST", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
 def _gemini_then_sonnet_json(*, system: str, user: str, kind: str, student_id: int, ok=None,
                              gemini_max_tokens: int = 16000, gemini_temperature: float = 0.3,
                              gemini_timeout_cap_s: int = 75,
@@ -70800,6 +70817,56 @@ def _gemini_then_sonnet_json(*, system: str, user: str, kind: str, student_id: i
     Vercel の 120 秒の中継を通さず Railway に直接送る (SL_LONG_API_BASE)。"""
     check = ok or (lambda _p: True)
     gemini_err = ""
+    # 🆕 [2026-12-10 塾長決定「案2」] Claude (Sonnet 5.5) を先に・駄目なら Gemini。env AI_PLANNING_CLAUDE_FIRST=0 で従来の順。
+    #   ⏱ 待ち時間の合計は従来と同じ枠に収める: Claude は sonnet_timeout_s (無ければ 180 秒) を「降格・リトライ込みの
+    #   壁時計の上限」にし (_deadline_s)、駄目なら Gemini を gemini_timeout_cap_s で 1 回 (画面は 285 秒待つ)。
+    if _ai_planning_claude_first() and ANTHROPIC_API_KEY:
+        claude_err = ""
+        cbody = {
+            "model": "claude-sonnet-5-5",
+            "max_tokens": int(sonnet_max_tokens),
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+            "_deadline_s": int(sonnet_timeout_s or 180),
+            "_no_provider_fallback": True,  # Gemini にはこの関数が回す (二重に回さない)
+        }
+        if sonnet_timeout_s:
+            cbody["_timeout_s"] = int(sonnet_timeout_s)
+        try:
+            data = _call_anthropic_safe(cbody, kind=kind, student_id=student_id)
+            parsed = _ai_reply_json_dict(data)
+            if parsed is None:
+                parsed = _claude_json_repair(data, kind=kind, student_id=student_id)
+            if parsed is not None and check(parsed):
+                return parsed, data
+            claude_err = "空か JSON が読めない" if parsed is None else "必要な欄が無い"
+        except HTTPException as _he:
+            if _he.status_code == 429:
+                raise
+            claude_err = f"{_he.status_code}: {str(_he.detail)[:200]}"
+        except Exception as _ce:
+            claude_err = f"{type(_ce).__name__}: {str(_ce)[:200]}"
+        log.warning(f"[{log_tag}] Claude failed ({claude_err}) - falling back to Gemini")
+        if not GEMINI_API_KEY:
+            raise HTTPException(status_code=503, detail="AI が混み合っています。少し時間をおいてもう一度お試しください。")
+        try:
+            data = _call_gemini({
+                "model": "gemini-2.5-flash",
+                "max_tokens": int(gemini_max_tokens),
+                "system": system,
+                "messages": [{"role": "user", "content": user}],
+                "response_format": {"type": "json_object"},
+                "temperature": float(gemini_temperature),
+                "_timeout_cap_s": int(gemini_timeout_cap_s),
+            }, model="gemini-2.5-flash", kind=f"{kind}_gemini_fallback")
+            parsed = _ai_reply_json_dict(data)
+            if parsed is not None and check(parsed):
+                return parsed, data
+            gemini_err = "空か JSON が読めない" if parsed is None else "必要な欄が無い"
+        except Exception as _ge:
+            gemini_err = f"{type(_ge).__name__}: {str(_ge)[:200]}"
+        log.error(f"[{log_tag}] failed: Claude ({claude_err}) / Gemini ({gemini_err})")
+        raise HTTPException(status_code=503, detail="2 つの AI とも応答できませんでした。少し時間をおいてもう一度お試しください。")
     if GEMINI_API_KEY:
         try:
             data = _call_gemini({
@@ -74870,7 +74937,8 @@ def ai_generate_curriculum(payload: CurriculumAiGenRequest, request: Request, au
     if not student:
         raise HTTPException(status_code=401, detail="Unauthorized")
     _require_study_log_course(student)
-    if not GEMINI_API_KEY:
+    # 🆕 [2026-12-10 案2] Claude 優先のときは Gemini の鍵が無くても作れる
+    if not GEMINI_API_KEY and not (_ai_planning_claude_first() and ANTHROPIC_API_KEY):
         raise HTTPException(status_code=503, detail="Gemini が構成されていません")
 
     target_university = _sanitize_text(payload.target_university, 100)
@@ -75030,6 +75098,37 @@ def ai_generate_curriculum(payload: CurriculumAiGenRequest, request: Request, au
     # Gemini → Sonnet 4.6 fallback 経路
     data = None
     fallback_used = False
+    # 🆕 [2026-12-10 塾長決定「案2」] Claude (Sonnet 5.5) を先に・駄目なら Gemini (100 秒で打ち切り)。1 回分 = 180 + 100 = 280 秒
+    #   (画面は 285 秒待つ)。env AI_PLANNING_CLAUDE_FIRST=0 で従来の Gemini → Sonnet。
+    if _ai_planning_claude_first() and ANTHROPIC_API_KEY:
+        try:
+            data = _call_anthropic_safe({
+                "model": "claude-sonnet-5-5",
+                "max_tokens": 16000,
+                "system": sys_prompt,
+                "messages": [{"role": "user", "content": user_prompt}],
+                "_deadline_s": 180,
+                "_no_provider_fallback": True,
+            }, kind="curriculum_gen")
+            if not "".join(c.get("text", "") for c in (data.get("content") or []) if isinstance(c, dict)).strip():
+                raise RuntimeError("Claude が空文字を返しました")
+        except HTTPException as _che:
+            if _che.status_code == 429:
+                raise
+            log.warning(f"[Curriculum] Claude failed: {_che.status_code} {str(_che.detail)[:200]} - falling back to Gemini")
+            data = None
+        except Exception as _ce:
+            log.warning(f"[Curriculum] Claude failed: {type(_ce).__name__}: {str(_ce)[:200]} - falling back to Gemini")
+            data = None
+        if data is None:
+            fallback_used = True
+            if not GEMINI_API_KEY:
+                raise HTTPException(status_code=503, detail="AI 生成失敗。少し時間をおいて再試行してください。")
+            try:
+                data = _call_gemini(body, model="gemini-2.5-flash", kind="curriculum_gen_gemini_fallback")
+            except Exception as _ge2:
+                log.error(f"[Curriculum] Gemini fallback also failed: {type(_ge2).__name__}: {str(_ge2)[:200]}")
+                raise HTTPException(status_code=503, detail="AI 生成失敗 (Claude + Gemini 両方)。少し時間をおいて再試行してください。")
     if data is None:
         try:
             data = _call_gemini(body, model="gemini-2.5-flash", kind="curriculum_gen")
@@ -75639,7 +75738,8 @@ def admin_ai_draft(payload: AdminAiDraftRequest, request: Request, authorization
     """塾長: メッセージ返信案 / 一斉送信文案を Gemini で生成 (Phase 3.5 / 塾長指示 2026-05-06)。"""
     _check_rate_limit_ip(request, bucket="admin_ai_draft", limit=30, window=60)
     _verify_admin_required(authorization)
-    if not GEMINI_API_KEY:
+    _claude_first = bool(ANTHROPIC_API_KEY) and _ai_planning_claude_first()
+    if not GEMINI_API_KEY and not _claude_first:
         raise HTTPException(status_code=503, detail="Gemini が構成されていません")
 
     kind = (payload.kind or "").strip()
@@ -75666,7 +75766,33 @@ def admin_ai_draft(payload: AdminAiDraftRequest, request: Request, authorization
         "messages": [{"role": "user", "content": user_prompt}],
     }
     try:
-        data = _call_gemini(body, model="gemini-2.5-flash", kind=f"admin_{kind}")
+        data = None
+        # 🆕 [2026-12-10 塾長決定「案2」] Claude (Sonnet 5.5・浅く考える) を先に・駄目なら Gemini。
+        #   env AI_PLANNING_CLAUDE_FIRST=0 で従来どおり Gemini だけ。
+        if _claude_first:
+            try:
+                data = _call_anthropic_safe({
+                    "model": "claude-sonnet-5-5",
+                    "max_tokens": 1500,
+                    "system": sys_prompt,
+                    "messages": [{"role": "user", "content": user_prompt}],
+                    "_deadline_s": 90,
+                    "_no_provider_fallback": True,
+                }, kind=f"admin_{kind}")
+                if not "".join(c.get("text", "") for c in (data.get("content") or []) if isinstance(c, dict)).strip():
+                    data = None
+            except HTTPException as _che:
+                if _che.status_code == 429 or not GEMINI_API_KEY:
+                    raise
+                log.warning(f"[AdminAiDraft] Claude failed: {_che.status_code} - falling back to Gemini")
+                data = None
+            except Exception as _ce:
+                if not GEMINI_API_KEY:
+                    raise
+                log.warning(f"[AdminAiDraft] Claude failed: {type(_ce).__name__} - falling back to Gemini")
+                data = None
+        if data is None:
+            data = _call_gemini(body, model="gemini-2.5-flash", kind=f"admin_{kind}")
         text = "".join(c.get("text", "") for c in (data.get("content") or []) if isinstance(c, dict)).strip()
         if not text:
             raise HTTPException(status_code=503, detail="AI が空文字を返しました。再度お試しください")
