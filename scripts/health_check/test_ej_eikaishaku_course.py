@@ -333,7 +333,7 @@ def main():
     legal = read("legal.html")
     sec = legal.split('id="tokusho-eikaishaku"', 1)[1].split("</section>", 1)[0] if 'id="tokusho-eikaishaku"' in legal else ""
     check("H4. 特商法の金額・期間がサーバと同じ", "19,800円" in sec and f"お支払いの日から{M}か月" in sec and "#tokusho-eikaishaku" in legal, sec[:200])
-    check("H5. 特商法の表記に合成音声・AI の声を書かない", sec and "合成音声" not in sec and "AI" not in sec)
+    check("H5. 特商法には講義の声を書く (ほかの講座と同じ・塾長 12-15)。宣伝の文 (申込ページ・SNS) には書かない", "講義の声は AI の合成音声です" in sec)
     msrc = read("server/main.py")
     ejsrc = msrc.split("# 📘 難関大 構文で読む英文解釈 (動画 全20回", 1)[1].split("# 📐 高校数学 文系の基礎講座 見放題パス", 1)[0]
     check("H6. 購入者へのメール・画面の文に合成音声・AI の声を書かない", "合成音声" not in ejsrc and "AIナレーション" not in ejsrc)
