@@ -5586,6 +5586,10 @@ function chargesToRows(charges) {
   const mathex = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-mathexercise'));
   if (mathex.length) console.info(`stripe import: 数学の演習パスの決済 ${mathex.length} 件は除外 (月謝ではない)`);
   charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-mathexercise'));
+  // 📘 難関大 構文で読む英文解釈の買い切り (metadata.system=juku-payment-eikaishaku) も月謝ではない (2026-12-15)
+  const eikaishaku = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-eikaishaku'));
+  if (eikaishaku.length) console.info(`stripe import: 難関大 英文解釈の決済 ${eikaishaku.length} 件は除外 (月謝ではない)`);
+  charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-eikaishaku'));
   // 📚 塾HP の教材の直販 (metadata.system=juku-payment-material) も月謝ではない (2026-12-07)
   const material = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-material'));
   if (material.length) console.info(`stripe import: 教材の直販の決済 ${material.length} 件は除外 (月謝ではない)`);

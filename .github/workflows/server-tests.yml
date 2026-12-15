@@ -334,6 +334,12 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_hm2_mathexercise_pass.py
+      # 📘 難関大 構文で読む英文解釈 (/api/ej/checkout・ej_purchases・19,800円・全20回が公開されてから開く・支払いから人ごとの期限) (2026-12-15)。Stripe とメールは偽物。
+      - name: 難関大 英文解釈 決済と視聴 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_ej_eikaishaku_course.py
       # 🧮 科目の月額プラン (数学・国語・理科・社会・/api/sp/checkout・月額の定期課金・通塾生の付与) (2026-12-08)。Stripe とメールは偽物。
       - name: 科目の月額プラン 決済と視聴 回帰テスト
         if: ${{ !cancelled() }}
