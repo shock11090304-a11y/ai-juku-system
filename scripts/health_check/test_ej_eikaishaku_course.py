@@ -141,6 +141,10 @@ def main():
     check("B4. 公開中の動画が 0 本なら売らない (503)", rv0.status_code == 503 and "準備中" in rv0.text and not fake.created, rv0.status_code)
     for i in range(1, 20):
         add(f"第{i:02d}回", f"JJJJJJJJJ{i:02d}"[-11:], "2027-01-01")
+    add("第05回 撮り直し（旧い行を非公開にし忘れ）", "JJJJJJJJR05", "2027-01-01")
+    rdup = post_form({"email": "a@example.invalid"})
+    check("B4b. 撮り直しの二重登録で行が 20 でも、第20回が無ければ売らない (回の番号で数える)", rdup.status_code == 503 and not fake.created
+          and mod._ej_ready_count(mod._ej_published_videos()) == 19, rdup.status_code)
     add("第20回 総合演習（先の公開日）", "JJJJJJJJJ20", "2027-01-20")
     rv1 = post_form({"email": "a@example.invalid"})
     st = client.get("/api/ej/status").json()
@@ -226,7 +230,7 @@ def main():
     me = client.get("/api/course/me", headers=H)
     mj = me.json() if me.status_code == 200 else {}
     vids = [v["title"] for v in mj.get("videos", [])]
-    check("D2. /me は講座の 20 本だけ (英検の動画は出ない)", len(vids) == 20 and "英検 準1級の回" not in vids and "第01回" in vids, vids[:3])
+    check("D2. /me は講座の 21 本だけ (撮り直しの行を含む・英検の動画は出ない)", len(vids) == 21 and "英検 準1級の回" not in vids and "第01回" in vids, vids[:3])
     check("D3. /me に講座と視聴期限 (英検は付かない)", mj.get("ej") == [{"key": "ej-koubun", "name": mod.EJ_COURSE_NAME}] and mj.get("ej_view_until") == exp_until
           and not mj.get("ep1") and not mj.get("ep2") and not mj.get("hm2"), {k: mj.get(k) for k in ("ej", "ej_view_until", "ep1")})
     check("D4. 英文解釈を買っても英検講座は見られない", not mod._ep1_keys_for_email("buyer@example.invalid") and not mod._ep2_keys_for_email("buyer@example.invalid"))
@@ -275,7 +279,7 @@ def main():
     pl = client.get("/api/admin/ej/purchases", headers=ADMIN).json()
     row_m = next((p for p in pl.get("purchases", []) if p["email"] == "monthly@example.invalid"), None)
     check("F5. 購入一覧 (合計・受付・本数)", row_m is not None and pl.get("paid_total") == 19800 * 2 and pl.get("on_sale") is True
-          and pl.get("published_videos") == 20 and pl.get("total_videos") == 20, {k: pl.get(k) for k in ("paid_total", "on_sale", "published_videos")})
+          and pl.get("published_videos") == 20 and len(mod._ej_published_videos()) == 21 and pl.get("total_videos") == 20, {k: pl.get(k) for k in ("paid_total", "on_sale", "published_videos")})
     rv = client.post(f"/api/admin/ej/purchases/{row_m['id']}/status", headers=ADMIN, json={"view_until": "2027-02-01"})
     bad = client.post(f"/api/admin/ej/purchases/{row_m['id']}/status", headers=ADMIN, json={"view_until": "2/1"})
     check("F6. 期限を変えられる・形が違えば 400", rv.status_code == 200 and bad.status_code == 400

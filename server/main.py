@@ -66340,7 +66340,7 @@ EJ_PRICE = 19800
 EJ_SKU = "ej-std"
 # 売るもの (sku) → {name, price}
 EJ_PRODUCTS = {
-    EJ_SKU: {"name": "全20回（授業動画20本＋テキストPDF 60冊）", "price": EJ_PRICE},
+    EJ_SKU: {"name": "全20回（授業動画20本＋テキストPDF 60点）", "price": EJ_PRICE},
 }
 EJ_TOTAL_VIDEOS = 20   # 全20回 (1回 1本・約26分)
 
@@ -66426,6 +66426,20 @@ def _ej_published_videos(today: Optional[str] = None) -> list:
     return [_course_video_row(r) for r in rows if not (r["publish_date"] and str(r["publish_date"])[:10] > today)]
 
 
+_EJ_LESSON_RE = re.compile(r"^\s*第\s*0*(\d{1,2})\s*回")
+
+
+def _ej_ready_count(videos: list) -> int:
+    """公開済みの動画のうち、題の頭の「第N回」(1〜EJ_TOTAL_VIDEOS) が何回分そろっているか。
+    行の数で数えると、撮り直しの二重登録 (旧い行の非公開し忘れ) で欠けた回があっても 20 に届いてしまうため、回の番号で数える。"""
+    got = set()
+    for v in videos or []:
+        m = _EJ_LESSON_RE.match(str(v.get("title") or ""))
+        if m and 1 <= int(m.group(1)) <= EJ_TOTAL_VIDEOS:
+            got.add(int(m.group(1)))
+    return len(got)
+
+
 def _ej_dup_page(access: dict, fields: dict):
     """視聴期間中の人がもう一度申し込んだときの確認画面。もう一度払うと期限が今日から EJ_VIEW_MONTHS か月に延びる。"""
     from fastapi.responses import HTMLResponse
@@ -66439,7 +66453,7 @@ def _ej_dup_page(access: dict, fields: dict):
             "<div style=\"max-width:600px;margin:1.5rem auto;padding:1.2rem;background:#fff;border:1px solid #E5E7EB;border-radius:6px;\">"
             "<h1 style=\"font-size:1.1rem;color:#92400E;\">このメールアドレスで、すでにお支払い済みです</h1>"
             f"<p>全20回を <b>{_esc(_ep1_fmt_date(access.get('until') or ''))}まで</b>ご覧いただけます。視聴ページ（ご案内メールのリンク）からご覧ください。</p>"
-            f"<p>もう一度お支払いいただくと、視聴期限が<b>今日から{EJ_VIEW_MONTHS}か月</b>に延びます（期限を延ばしたいとき以外はお支払いは不要です）。"
+            f"<p>もう一度お支払いいただくと、視聴期限が<b>今日から{EJ_VIEW_MONTHS}か月</b>になります（残りの期間に足すのではありません。期限を延ばしたいとき以外はお支払いは不要です）。"
             "この画面で進んでお支払いいただいた分は、二重決済としての返金の対象になりません。ごきょうだいの分は、別のメールアドレスでお申し込みください。</p>"
             f"<form method=\"POST\" action=\"\" style=\"margin-top:1rem;\">{hidden}<input type=\"hidden\" name=\"confirm_dup\" value=\"1\">"
             "<button type=\"submit\" style=\"padding:0.45rem 0.9rem;border:1px solid #9CA3AF;border-radius:4px;background:#fff;color:#4B5563;font:inherit;font-size:0.85rem;cursor:pointer;\">期限を延ばすために支払いへ進む</button></form>"
@@ -66461,10 +66475,10 @@ def ej_checkout_get():
 def ej_status():
     """申込ページ用: 受付中か (個人情報なし)。on_sale = 受付の日が来ていて、全20回が公開済み。"""
     try:
-        n = len(_ej_published_videos())
+        n = _ej_ready_count(_ej_published_videos())
     except Exception:
         n = 0
-    return {"on_sale": _ej_on_sale() and n >= EJ_TOTAL_VIDEOS and os.getenv("EJ_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"),
+    return {"on_sale": _ej_on_sale() and bool(STRIPE_SECRET_KEY) and n >= EJ_TOTAL_VIDEOS and os.getenv("EJ_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"),
             "price": EJ_PRICE, "view_months": EJ_VIEW_MONTHS}
 
 
@@ -66503,7 +66517,7 @@ def ej_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
         app_id = ""
     try:
         access = _ej_access(email, strict=True)
-        n_videos = len(_ej_published_videos())
+        n_videos = _ej_ready_count(_ej_published_videos())
     except Exception:
         return _ej_error_page("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
     if n_videos < EJ_TOTAL_VIDEOS:
@@ -66636,14 +66650,19 @@ def _ej_webhook_record(session: dict) -> bool:
                            "ej_welcome_mail_failed", {"session_id": sid})
             return True
         ready = _ej_published_videos()
-        if len(ready) < EJ_TOTAL_VIDEOS:
+        n_ready = _ej_ready_count(ready)
+        if n_ready < EJ_TOTAL_VIDEOS:
             _ej_owner_mail("★全20回がそろっていないのに支払いがありました",
-                           f"難関大 英文解釈の支払いがありましたが、視聴ページに公開中の動画が {len(ready)} 本しかありません（登録漏れ・公開日の誤り）。"
+                           f"難関大 英文解釈の支払いがありましたが、視聴ページに公開中の回が {n_ready} 回分しかありません（登録漏れ・公開日の誤り・題の「第N回」の書き方）。"
                            f"CEO の 🎥 欄で確かめてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}", "ej_sold_without_videos", {"session_id": sid})
         lines = [f"{EJ_LABEL}のお申し込みとお支払い（{amount:,}円・税込）を確認しました。ありがとうございます。", "",
-                 "全20回の授業動画とテキストの PDF（本文と設問・解答用紙・解答解説）は、下のリンクから視聴ページを開くとすぐにご覧いただけます。",
+                 ("全20回の授業動画とテキストの PDF（本文と設問・解答用紙・解答解説）は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
+                  if n_ready >= EJ_TOTAL_VIDEOS else
+                  f"授業動画とテキストの PDF（本文と設問・解答用紙・解答解説）は、下のリンクから視聴ページを開くとご覧いただけます。いまは {n_ready} 回分を公開中で、残りの回もそろいしだいメールでお知らせします（全20回）。"),
                  "各回は、はじめに「本文と設問」を自分で解いてから（目安25分）動画をご覧ください。第1回から順に進めるのがおすすめです。",
-                 f"視聴は {_ep1_fmt_date(until)} までです。"]
+                 f"視聴は {_ep1_fmt_date(until)} までです。", "",
+                 f"動画の内容のご質問は、視聴期間中、公式 LINE（{COURSE_LINE_URL}）で受け付けます。最初のメッセージで「難関大 英文解釈」と、"
+                 "お申し込みのメールアドレスを送ってください（2営業日以内に返信します。答案の添削は含みません）。"]
         res = _course_send_login_link(member, intro="\n".join(lines),
                                       subject=f"【トリリオン英語塾】{EJ_LABEL} お支払いの確認と視聴ページのご案内")
         if res.get("sent") and ready:
@@ -66839,7 +66858,7 @@ async def _ej_notify_scheduler():
             target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=18, second=0, microsecond=0)
             if now_jst >= target:
                 # 販売を止めても (EJ_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
-                if EJ_SALES_FROM:
+                if STRIPE_SECRET_KEY:
                     try:
                         sres = await asyncio.to_thread(_ej_sync_from_stripe, 3, False)
                         log.info(f"[Ej] stripe sync: {sres}")
@@ -66908,7 +66927,7 @@ def admin_ej_purchases(authorization: Optional[str] = Header(None), x_cron_secre
                     "active": r["status"] == "paid" and bool(vu) and vu >= today,
                     "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
     try:
-        n_pub = len(_ej_published_videos())
+        n_pub = _ej_ready_count(_ej_published_videos())
     except Exception:
         n_pub = None
     return {"purchases": out, "paid_total": total, "on_sale": _ej_on_sale(), "sales_from": EJ_SALES_FROM,
