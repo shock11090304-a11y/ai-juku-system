@@ -117,8 +117,8 @@ rs._capacity_release(["archive-kyutei"], "s6")
 check("決済画面を作れなかったときに戻す", "s6" in kv.z.get("cap:hold:archive-kyutei", {}), False)
 
 # 同じ申込者が送り直したら、前の押さえは数えない (自分の押さえで満員と言われない)。前の押さえは残す (前の決済画面もまだ払える)
-clean_a = {"email": "Parent@Example.com ", "studentName": "テスト 太郎", "courses": ["archive-chuken"]}
-clean_b = {"email": "parent@example.com", "studentName": "テスト太郎", "courses": ["archive-chuken"]}
+clean_a = {"email": "Parent@Example.com ", "studentName": "Student A", "courses": ["archive-chuken"]}
+clean_b = {"email": "parent@example.com", "studentName": "StudentA", "courses": ["archive-chuken"]}
 for i in range(4):
     wh._capacity_record(f"c{i}", ["archive-chuken"], T0)
 k, prev = rs._capacity_previous(clean_a, "c-a1")
