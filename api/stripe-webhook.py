@@ -587,7 +587,7 @@ def _enroll_post_course_application(record, month):
             f"受講開始月: {_enroll_month_label(month)}（申込書の選択: {'翌月から' if record.get('start_choice') == 'next' else '今月から'}）\n"
             f"内訳: {' / '.join(parts) if parts else '-'}\n"
             + ("★AI学習アプリ（月額オプション +5,000 円）申込済み → 承認は［OK］(AIあり) で\n" if ai_paid else "")
-            + ("★スタディサプリ（数学・理科・社会・月額オプション +3,000 円）申込済み → スタディサプリの用意と個別カリキュラムを\n"
+            + ("★全科目の動画＋スタディサプリ（月額オプション）申込済み → 全科目パスの付与（CEO）とスタディサプリの用意・個別カリキュラムを\n"
                if any("スタディサプリ" in p and _yen(p) > 0 for p in parts) else "")
             + "※ 塾生アプリ登録の行が届いたら 2 行まとめて承認 → この行のメールが保護者メール（週次レポート宛先）として保存されます")
     payload = {"name": student, "email": parent_email, "grade": (record.get("grade") or "")[:30], "phone": (record.get("phone") or "")[:30],
@@ -737,7 +737,7 @@ def _enroll_send_mails(obj, record, month, ledger_state, warnings=None):
     facility = 0
     ai_app = 0                # AI学習アプリ (月額オプション ai-app-5000・2026-09-23)。受講料とは分けてメールに載せる
     ai_app_included = False   # 国公立難関大学コースに同梱 (register-subscribe が "AI学習アプリ（国公立難関大学コースに同梱） ¥0" を内訳に足す)
-    sapuri = 0                # スタディサプリ（数学・理科・社会）(月額オプション sapuri-3000・2026-11-16)。AI学習アプリと同じく受講料とは分ける
+    sapuri = 0                # 全科目の動画＋スタディサプリ（月額オプション sapuri-3980・2026-12-17／旧 sapuri-3000 は 3,000 円）。AI学習アプリと同じく受講料とは分ける
     parts = record.get("breakdown") or [x.strip() for x in str(record.get("fee_breakdown") or "").split(" / ") if x.strip()]
 
     def _yen(part):
@@ -777,9 +777,9 @@ def _enroll_send_mails(obj, record, month, ledger_state, warnings=None):
     else:
         option_lines, options_label = "", "なし"
     if sapuri:
-        option_lines += f"　スタディサプリ（数学・理科・社会／月額オプション・{_enroll_month_label(month)}分）：{sapuri:,}円\n"
-        options_label = (f"スタディサプリ {sapuri:,}円/月" if options_label == "なし"
-                         else f"{options_label}・スタディサプリ {sapuri:,}円/月")
+        option_lines += f"　全科目の動画＋スタディサプリ（月額オプション・{_enroll_month_label(month)}分）：{sapuri:,}円\n"
+        options_label = (f"全科目の動画＋スタディサプリ {sapuri:,}円/月" if options_label == "なし"
+                         else f"{options_label}・全科目の動画＋スタディサプリ {sapuri:,}円/月")
     monthly_comp = ("＋AI学習アプリ" if ai_app else "") + ("＋スタディサプリ" if sapuri else "")
     included_comp = ("・AI学習アプリ" if ai_app else "") + ("・スタディサプリ" if sapuri else "")
     # 翌月開始 (2026-09-23): 決済した月の分は払わない、と保護者に明示する

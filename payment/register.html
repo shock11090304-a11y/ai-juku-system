@@ -355,7 +355,8 @@ async function init() {
     const data = await res.json();
     STATE.courses = data.courses;
     // 設備費 ¥1,500 は旧料金。今の設備費は ¥1,350（全コース共通）なので選択肢に出さない（2026-11-17 塾長決定・courses.json と月謝の計算には残す）
-    STATE.options = (data.options || []).filter(o => o.id !== 'facility-1500');
+    // 全科目の動画＋スタディサプリの旧料金 ¥3,000 (sapuri-3000) も同じく出さない（2026-12-17 塾長決定で ¥3,980 の sapuri-3980 に）
+    STATE.options = (data.options || []).filter(o => o.id !== 'facility-1500' && o.id !== 'sapuri-3000');
     renderCourses();
     renderOptions();
     bindForm();
@@ -487,9 +488,9 @@ function renderOptions() {
 
 // AI学習アプリ (ai-app-5000) は国公立難関大学コース (kokuritsu) に無料で同梱 → 国公立を選んだら外して選べなくする。
 // サーバ (api/register-subscribe.py _validate) も同じ規則で 5,000 円を落とすので、ここは「表示額 = 請求額」を保つための鏡
-// スタディサプリ (sapuri-3000・数学・理科・社会・2026-11-16) も同じく国公立難関大学コースに含まれる (サーバ _validate も同じ規則)
+// 全科目の動画＋スタディサプリ (sapuri-3980・2026-12-17 ¥3,980 に) も同じく国公立難関大学コースに含まれる (サーバ _validate も同じ規則)
 const AI_APP_OPTION = 'ai-app-5000', AI_APP_INCLUDED_COURSES = ['kokuritsu'];
-const SAPURI_OPTION = 'sapuri-3000', SAPURI_INCLUDED_COURSES = ['kokuritsu'];
+const SAPURI_OPTION = 'sapuri-3980', SAPURI_INCLUDED_COURSES = ['kokuritsu'];
 function syncIncludedOptions() {
   for (const [opt, incl] of [[AI_APP_OPTION, AI_APP_INCLUDED_COURSES], [SAPURI_OPTION, SAPURI_INCLUDED_COURSES]]) {
     const card = document.querySelector(`#optionsRow .opt-card[data-id="${opt}"]`);

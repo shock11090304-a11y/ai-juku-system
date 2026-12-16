@@ -204,15 +204,20 @@ def main():
           not errs and "ai-app-5000" not in clean_kk["options"] and "facility-1350" in clean_kk["options"] and fee_kk == 26350,
           (errs, clean_kk["options"], fee_kk))
     _, clean_kk2 = reg._validate(payload(courses=["kokuritsu"]))
-    # ---- スタディサプリ（数学・理科・社会）(sapuri-3000・2026-11-16) ----
-    errs_sp, clean_sp = reg._validate(payload(options=["facility-1350", "sapuri-3000"]))
+    # ---- 全科目の動画＋スタディサプリ (sapuri-3980・2026-12-17 に 3,000 円から 3,980 円へ。旧 sapuri-3000 も受け付ける) ----
+    errs_sp, clean_sp = reg._validate(payload(options=["facility-1350", "sapuri-3980"]))
     fee_sp, breakdown_sp = reg._calculate_fee(clean_sp["courses"], clean_sp["options"])
-    check("A1sp1. スタディサプリを足すと月額 = 7,500 + 1,350 + 3,000 で内訳に載る",
-          not errs_sp and fee_sp == 11850 and any("スタディサプリ" in b for b in breakdown_sp), (errs_sp, fee_sp, breakdown_sp))
-    errs_spk, clean_spk = reg._validate(payload(courses=["kokuritsu"], options=["facility-1350", "sapuri-3000", "ai-app-5000"]))
-    fee_spk, _ = reg._calculate_fee(clean_spk["courses"], clean_spk["options"])
-    check("A1sp2. 国公立はスタディサプリも含む → 3,000 円も落とす (月額 25,000 + 1,350)",
-          not errs_spk and "sapuri-3000" not in clean_spk["options"] and fee_spk == 26350, (errs_spk, clean_spk["options"], fee_spk))
+    check("A1sp1. 全科目の動画＋スタディサプリを足すと月額 = 7,500 + 1,350 + 3,980 で内訳に載る（名前に「スタディサプリ」）",
+          not errs_sp and fee_sp == 12830 and any("全科目の動画" in b and "スタディサプリ" in b and "¥3,980" in b for b in breakdown_sp), (errs_sp, fee_sp, breakdown_sp))
+    errs_spo, clean_spo = reg._validate(payload(options=["facility-1350", "sapuri-3000"]))
+    fee_spo, _ = reg._calculate_fee(clean_spo["courses"], clean_spo["options"])
+    check("A1sp1o. 旧料金 sapuri-3000 も受け付けて 3,000 円のまま (月額 7,500 + 1,350 + 3,000)",
+          not errs_spo and fee_spo == 11850, (errs_spo, fee_spo))
+    for _opt in ("sapuri-3980", "sapuri-3000"):
+        errs_spk, clean_spk = reg._validate(payload(courses=["kokuritsu"], options=["facility-1350", _opt, "ai-app-5000"]))
+        fee_spk, _ = reg._calculate_fee(clean_spk["courses"], clean_spk["options"])
+        check(f"A1sp2. 国公立は全科目の動画＋スタディサプリも含む → {_opt} も落とす (月額 25,000 + 1,350)",
+              not errs_spk and _opt not in clean_spk["options"] and fee_spk == 26350, (errs_spk, clean_spk["options"], fee_spk))
     errs_sm, clean_sm = reg._validate(payload(startMonth="next"))
     check("A1m. 受講開始月: next を受理・既定は current・不正値は拒否",
           not errs_sm and clean_sm["startMonth"] == "next" and clean.get("startMonth") == "current"
@@ -448,26 +453,26 @@ def main():
           and "国公立難関大学コースに含まれる AI学習アプリも" in bk, (bk, ok_))
     # ---- B1sp スタディサプリ付き (2026-11-16): 受講料とは別の行・月額に含まれる・塾長通知と note に★ ----
     rids = "reg_tsp"
-    kvs, nets = FakeKV(), FakeNet(amount=21850)
+    kvs, nets = FakeKV(), FakeNet(amount=22830)
     wh._redis_safe, urllib.request.urlopen = kvs, nets
-    ps = pending(rids, fee=11850)
-    ps["breakdown"] = ["高2 英文法 ¥7,500", "設備費 (¥1,350) ¥1,350", "スタディサプリ（数学・理科・社会） ¥3,000"]
-    ps["fee_breakdown"] = " / ".join(ps["breakdown"]); ps["options"] = ["facility-1350", "sapuri-3000"]; ps["first_total"] = 21850
+    ps = pending(rids, fee=12830)
+    ps["breakdown"] = ["高2 英文法 ¥7,500", "設備費 (¥1,350) ¥1,350", "全科目の動画（数学・国語・理科・社会）＋スタディサプリ ¥3,980"]
+    ps["fee_breakdown"] = " / ".join(ps["breakdown"]); ps["options"] = ["facility-1350", "sapuri-3980"]; ps["first_total"] = 22830
     kvs.store[f"reg:pending:{rids}"] = json.dumps(ps, ensure_ascii=False)
     ss = session(rids, sid="cs_enroll_sp")
-    ss["metadata"].update({"options": "facility-1350,sapuri-3000", "fee_breakdown": ps["fee_breakdown"], "monthly_fee": "11850", "first_total": "21850"})
-    ss["amount_total"] = 21850
+    ss["metadata"].update({"options": "facility-1350,sapuri-3980", "fee_breakdown": ps["fee_breakdown"], "monthly_fee": "12830", "first_total": "22830"})
+    ss["amount_total"] = 22830
     wh._handle_checkout_completed(event(ss))
     recs = json.loads(kvs.store.get(f"reg:completed:{rids}") or "{}")
     bs = nets.sent[0].get("text", "") if nets.sent else ""
     os_ = nets.sent[1].get("text", "") if len(nets.sent) > 1 else ""
-    check("B1sp1. 名簿の monthly_fee=11,850 (スタディサプリ込み)", recs.get("monthly_fee") == 11850 and recs.get("amount") == 21850, recs)
-    check("B1sp2. 保護者メール: 受講料 7,500 とは別にスタディサプリ 3,000 の行・月額 11,850（設備費＋受講料＋スタディサプリ）",
-          "受講料（2026年9月分・日割りなし）：7,500円" in bs and "スタディサプリ（数学・理科・社会／月額オプション・2026年9月分）：3,000円" in bs
-          and "合計：21,850円" in bs and "月額 11,850円（設備費＋受講料＋スタディサプリ・税込）" in bs and "AI学習アプリ" not in bs, bs)
-    check("B1sp3. 塾長通知: オプション行と内訳にスタディサプリ・申込待ちの note に★スタディサプリ",
-          "スタディサプリ 3,000円/月" in os_ and "+ スタディサプリ 3,000" in os_
-          and "★スタディサプリ" in (nets.courseapps[0].get("note", "") if nets.courseapps else ""), (os_, nets.courseapps))
+    check("B1sp1. 名簿の monthly_fee=12,830 (全科目の動画＋スタディサプリ込み)", recs.get("monthly_fee") == 12830 and recs.get("amount") == 22830, recs)
+    check("B1sp2. 保護者メール: 受講料 7,500 とは別に全科目の動画＋スタディサプリ 3,980 の行・月額 12,830（設備費＋受講料＋スタディサプリ）",
+          "受講料（2026年9月分・日割りなし）：7,500円" in bs and "全科目の動画＋スタディサプリ（月額オプション・2026年9月分）：3,980円" in bs
+          and "合計：22,830円" in bs and "月額 12,830円（設備費＋受講料＋スタディサプリ・税込）" in bs and "AI学習アプリ" not in bs, bs)
+    check("B1sp3. 塾長通知: オプション行と内訳に全科目の動画＋スタディサプリ・申込待ちの note に★全科目の動画＋スタディサプリ",
+          "全科目の動画＋スタディサプリ 3,980円/月" in os_ and "+ スタディサプリ 3,980" in os_
+          and "★全科目の動画＋スタディサプリ" in (nets.courseapps[0].get("note", "") if nets.courseapps else ""), (os_, nets.courseapps))
     wh._redis_safe, urllib.request.urlopen = kv, net
 
     # ---- B1y 申込待ちへの行作成が失敗しても名簿・台帳・メールは止めず、塾長通知が ★要対応 になる ----

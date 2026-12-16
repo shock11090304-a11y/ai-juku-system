@@ -159,11 +159,16 @@ OPTIONS = {
     "ai-app-5000":   {"name": "AI学習アプリ", "price": 5000},
     # 数学・理科・社会の動画 = スタディサプリ＋塾の個別カリキュラム (月額 3,000 円・2026-11-16 塾長決定)。academy.html の料金表と一致させる。
     # 国公立難関大学コース (kokuritsu) は受講料 25,000 円にスタディサプリ利用料を含む → _validate が落とす
+    # 2026-12-17 塾長決定：月額 3,980 円（一般の全科目パスと同じ値段）に上げ、名前を「全科目の動画（数学・国語・理科・社会）＋スタディサプリ」に。
+    # 新しい申込は sapuri-3980。sapuri-3000 は旧料金（設備費 ¥1,500 と同じ扱い）：申込書には出さず、受講中の生徒の名簿・月謝の計算のために残す。
+    # 名前には必ず「スタディサプリ」を入れる（api/stripe-webhook.py が内訳の行をこの語で見分ける）。
     "sapuri-3000":   {"name": "数学・理科・社会の動画（スタディサプリ）", "price": 3000},
+    "sapuri-3980":   {"name": "全科目の動画（数学・国語・理科・社会）＋スタディサプリ", "price": 3980},
 }
 AI_APP_OPTION = "ai-app-5000"
 AI_APP_INCLUDED_COURSES = {"kokuritsu"}
-SAPURI_OPTION = "sapuri-3000"
+SAPURI_OPTION = "sapuri-3980"                    # 今の申込書が送る ID
+SAPURI_OPTIONS = {"sapuri-3000", "sapuri-3980"}  # 旧料金を含むスタディサプリのオプション全部
 SAPURI_INCLUDED_COURSES = {"kokuritsu"}
 
 
@@ -266,9 +271,9 @@ def _validate(payload):
     ai_app_included = bool(isinstance(courses, list) and AI_APP_INCLUDED_COURSES.intersection(courses))
     if ai_app_included and AI_APP_OPTION in options:
         options = [o for o in options if o != AI_APP_OPTION]
-    # スタディサプリ (数学・理科・社会) も国公立難関大学コースの受講料に含まれる → 一緒に送られても 3,000 円を二重に取らない
-    if isinstance(courses, list) and SAPURI_INCLUDED_COURSES.intersection(courses) and SAPURI_OPTION in options:
-        options = [o for o in options if o != SAPURI_OPTION]
+    # 全科目の動画＋スタディサプリも国公立難関大学コースの受講料に含まれる → 一緒に送られても 3,980 円（旧 3,000 円）を二重に取らない
+    if isinstance(courses, list) and SAPURI_INCLUDED_COURSES.intersection(courses) and SAPURI_OPTIONS.intersection(options):
+        options = [o for o in options if o not in SAPURI_OPTIONS]
     facility_opts = [o for o in options if o.startswith("facility-")]
     if len(facility_opts) > 1:
         errs.append("設備費は1つだけ選択可能です")
@@ -574,7 +579,7 @@ def _create_first_charge_session(secret_key, payload, fee, breakdown, registrati
     ai_comp = "＋AI学習アプリ" if AI_APP_OPTION in payload["options"] else ""
     ai_desc = "+AI学習アプリ" if ai_comp else ""
     # スタディサプリ (数学・理科・社会・月額オプション 2026-11-16) も同じく文言に出す
-    if SAPURI_OPTION in payload["options"]:
+    if SAPURI_OPTIONS.intersection(payload["options"]):
         ai_comp += "＋スタディサプリ"
         ai_desc += "+スタディサプリ"
     form = [

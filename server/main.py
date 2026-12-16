@@ -2411,7 +2411,7 @@ def init_db():
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_hm2_holds_exp ON hm2_holds(expires_at);
-    -- 🧮 科目の月額プラン (2026-12-08): 通塾生のオプション「数学・理科・社会の動画 (月3,000円)」の人に、塾長が CEO から
+    -- 🧮 科目の月額プラン (2026-12-08): 通塾生のオプション「全科目の動画＋スタディサプリ (月3,980円・旧申込は月3,000円)」の人に、塾長が CEO から
     --   全科目パスを付ける記録。月謝は月謝アプリ側で受け取るので、ここは視聴の権利だけ (active=0 で外す)。student_id 列なし。
     CREATE TABLE IF NOT EXISTS sp_grants (
         id {pk},
@@ -68461,7 +68461,7 @@ def admin_hm2_purchase_status(purchase_id: int, payload: Hm2PurchaseStatusIn, re
 #   - 国公立大学・共通テストの過去問解説は別売りなので、ここには入れない。
 #   - 二重の契約は入口で止める (科目プランを契約中の人・全科目＋英語で英語の月額講座を契約中の人)。プランの変更は LINE かメールで受けて、
 #     塾長が Stripe で次回から切りかえる (日割りなし・英語の月額講座と同じ)。
-#   - 通塾生のオプション「数学・理科・社会の動画 (月3,000円)」の人は、塾長が CEO で sp_grants に入れる (視聴だけ・課金は月謝アプリ)。
+#   - 通塾生のオプション「全科目の動画＋スタディサプリ (月3,980円・旧申込は月3,000円)」の人は、塾長が CEO で sp_grants に入れる (視聴だけ・課金は月謝アプリ)。
 SP_LABEL = "科目の月額プラン"
 SP_PAGE = "subjects"
 SP_SITE_URL = os.getenv("SP_SITE_URL", WINTER_SITE_URL).rstrip("/")

@@ -3415,10 +3415,10 @@
       <p style="font-size:0.75rem; color:#71717a; margin:0 0 0.4rem;">「ログインできない」と言われたら → ①この表にそのメールがあるか（決済に使ったアドレスと違うことが多い）②状態が「有効」か「○/○ で解約」（その日までは入れます）か ③無ければ「Stripe から再取得」。</p>
       <div id="cvMembers" style="font-size:0.84rem; color:#a1a1aa; overflow-x:auto;"></div>
 
-      <!-- 🧮 通塾生のオプション「数学・理科・社会の動画（月3,000円）」の人に、科目の月額プランの全科目パスと同じ動画を付ける (2026-12-08)。
+      <!-- 🧮 通塾生のオプション「全科目の動画＋スタディサプリ（月3,980円・2026-12-17 までの申込は月3,000円）」の人に、科目の月額プランの全科目パスと同じ動画を付ける (2026-12-08)。
            課金は月謝アプリ側。ここは視聴の権利だけ (GET/POST /api/admin/sp/grants)。メールアドレスは admin API からだけ読む (この HTML は PUBLIC)。 -->
       <div id="spGrantBox" style="margin-top:1.1rem; padding:0.9rem 1rem; background:rgba(52,211,153,0.07); border:1px solid rgba(52,211,153,0.35); border-radius:10px;">
-        <h3 style="margin:0 0 0.3rem; font-size:0.95rem;">🧮 通塾生に全科目パスを付ける（オプション「数学・理科・社会の動画」）</h3>
+        <h3 style="margin:0 0 0.3rem; font-size:0.95rem;">🧮 通塾生に全科目パスを付ける（オプション「全科目の動画＋スタディサプリ」）</h3>
         <p style="font-size:0.78rem; color:#a1a1aa; margin:0 0 0.6rem; line-height:1.7;">オプションを付けた通塾生のメールアドレスを入れて「付ける」を押すと、視聴ページで数学・国語・理科・社会の塾の自作動画が見られるようになり、ログインリンクのメールが届きます（月謝は今までどおり月謝アプリで受け取ります）。オプションをやめた人は「外す」を押してください。</p>
         <div style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
           <input id="spgEmail" type="email" placeholder="メールアドレス" style="flex:1 1 220px; padding:0.5rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff;">
