@@ -929,6 +929,30 @@ def _registration_replay(reg_id, session_id):
     return cur if (same and cur.get("stripe_payment_method_id")) else None
 
 
+# ─────────────── 第1期の定員 (2026-12-17 塾長決定) ───────────────
+# api/register-subscribe.py の CAPACITY_COURSES / CAPACITY_START と同じ値にすること (scripts/health_check/test_class_capacity.py が照合)。
+# 決済が完了した申込を cap:{id} に入れる (退塾しても抜かない＝第1期の枠は増やさない)。決済画面の途中の印 cap:hold:{id} は外す。
+CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5}
+CAPACITY_START = 1797433200          # 2026-12-17 00:00 JST
+
+
+def _capacity_record(reg_id, courses, completed_at):
+    """決済が完了した申込を定員の数に入れる。KV に書けなければ _RetryLater (Stripe が再送し、replay の道でもう一度ここを通る)"""
+    ts = int(completed_at or time.time())
+    for cid in (courses or []):
+        if cid not in CAPACITY_COURSES:
+            continue
+        if ts >= CAPACITY_START:
+            r = _redis_safe("ZADD", f"cap:{cid}", "NX", str(ts), reg_id)
+            if not isinstance(r, dict) or r.get("result") is None:
+                _log(f"capacity CRITICAL: KV error recording rid={reg_id} course={cid} — asking Stripe to retry")
+                raise _RetryLater(f"capacity record failed rid={reg_id}")
+            n = _redis_safe("ZCARD", f"cap:{cid}")
+            n = n.get("result") if isinstance(n, dict) else None
+            if isinstance(n, int) and n > CAPACITY_COURSES[cid]:
+                _log(f"capacity CRITICAL: {cid} has {n} > {CAPACITY_COURSES[cid]} (rid={reg_id}) — 塾長の確認が必要")
+        _redis_safe("ZREM", f"cap:hold:{cid}", reg_id)
+
 def _registration_index_repair(reg_id, cur, fallback_score):
     """再送のときに一覧 (reg:completed:index) から抜けていれば戻す: 前回 SET は通ったが応答が届かず、ZADD まで行かずに
     再送された場合 (戻さないと月末の一覧に出ず、毎月の引き落としから漏れる)。NX なので並び (登録日時) は変えない。
@@ -1063,6 +1087,8 @@ def _handle_enroll_first_charge(obj, reg_id, metadata, existing):
             _log(f"webhook enroll CRITICAL: KV error writing reg:completed rid={reg_id} — asking Stripe to retry")
             raise _RetryLater(f"reg:completed write failed rid={reg_id}")
         _redis_safe("ZADD", "reg:completed:index", str(now_ts), reg_id)
+    _capacity_record(reg_id, record.get("courses") or [c for c in str(metadata.get("courses") or "").split(",") if c],
+                     (replay.get("completed_at") if isinstance(replay, dict) else None) or now_ts)   # 再送は元の完了時刻で数える
     _redis_safe("DEL", f"reg:pending:{reg_id}")
     if customer:
         _redis_safe("SET", f"reg:by_customer:{customer}", reg_id)
@@ -1676,6 +1702,9 @@ def _handle_checkout_completed(event):
     if replay:
         _log(f"webhook: reg={reg_id} already completed by this session — kept as is (later card change / fee edit not overwritten)")
         _registration_index_repair(reg_id, replay, int(time.time()))
+        # 1 回目が定員の記録の前で止まっていても、再送でここを通れば数に入る (ZADD NX なので二重にはならない)
+        _capacity_record(reg_id, replay.get("courses") if isinstance(replay, dict) else existing.get("courses"),
+                         (replay.get("completed_at") if isinstance(replay, dict) else None) or int(time.time()))
         _redis_safe("DEL", f"reg:pending:{reg_id}")
         return
     record = {
@@ -1697,6 +1726,7 @@ def _handle_checkout_completed(event):
     _redis_safe("SET", f"reg:completed:{reg_id}", json.dumps(record, ensure_ascii=False))
     _redis_safe("DEL", f"reg:pending:{reg_id}")
     _redis_safe("ZADD", "reg:completed:index", str(record["completed_at"]), reg_id)
+    _capacity_record(reg_id, record.get("courses"), record["completed_at"])
     _log(f"webhook: completed reg={reg_id} mode={mode} customer={customer} pm={payment_method} monthly_fee={monthly_fee}")
 
 

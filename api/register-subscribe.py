@@ -104,11 +104,12 @@ COURSES = {
     "kanri-monitor": {"name": "学習管理モニター", "price": 16500},
     "gmarch":        {"name": "GMARCH",     "price": 12500, "label": "GMARCHコース（大学別演習）"},
     "soukei":        {"name": "早慶クラス",     "price": 12500, "label": "早慶クラス（大学別演習）"},
-    # 2026-11-17 塾長決定: アーカイブ専用の大学別クラス3つ (塾生専用・毎週2本・各12,500円・12月開講)
-    "archive-kankan":    {"name": "志望大学・学部別 対策クラス【関関同立】",           "price": 12500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【関関同立】（動画配信）"},
-    "archive-kyutei": {"name": "志望大学・学部別 対策クラス【旧帝大・神戸大】",       "price": 12500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【旧帝大・神戸大】（動画配信）"},
-    "archive-ninki": {"name": "志望大学・学部別 対策クラス【人気国公立】",           "price": 12500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【人気国公立】（動画配信）"},
-    "archive-chuken":    {"name": "志望大学・学部別 対策クラス【日東駒専・産近甲龍】", "price": 12500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【日東駒専・産近甲龍】（動画配信）"},
+    # 2026-11-17 塾長決定: アーカイブ専用の大学別クラス (塾生専用・英語 毎週2本)。
+    # 2026-12-17 塾長決定: 志望大学・学部別 対策クラスの4つ (archive-*) は月21,500円・英語以外の受験科目 (2科目まで) の対策付き・第1期 各5名限定 (CAPACITY_*)。早慶・GMARCH (ライブ) は 12,500円のまま
+    "archive-kankan":    {"name": "志望大学・学部別 対策クラス【関関同立】",           "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【関関同立】（動画配信）"},
+    "archive-kyutei": {"name": "志望大学・学部別 対策クラス【旧帝大・神戸大】",       "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【旧帝大・神戸大】（動画配信）"},
+    "archive-ninki": {"name": "志望大学・学部別 対策クラス【人気国公立】",           "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【人気国公立】（動画配信）"},
+    "archive-chuken":    {"name": "志望大学・学部別 対策クラス【日東駒専・産近甲龍】", "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【日東駒専・産近甲龍】（動画配信）"},
     "eiken-jun1":    {"name": "英検準１級",     "price": 8500, "label": "英検準1級対策"},
     "chu2":          {"name": "中学2年",       "price": 7500, "label": "中学2年 英語"},
     "chu1":          {"name": "中学基礎（中1・中2）", "price": 7500, "label": "中学基礎（定期テスト・中1/2）"},
@@ -170,6 +171,102 @@ AI_APP_INCLUDED_COURSES = {"kokuritsu"}
 SAPURI_OPTION = "sapuri-3980"                    # 今の申込書が送る ID
 SAPURI_OPTIONS = {"sapuri-3000", "sapuri-3980"}  # 旧料金を含むスタディサプリのオプション全部
 SAPURI_INCLUDED_COURSES = {"kokuritsu"}
+
+
+# ─────────────── 第1期の定員 (2026-12-17 塾長決定) ───────────────
+# 志望大学・学部別 対策クラスの4つは第1期 各クラス5名限定 (最大20名)。「限定」と書いたので、満員のあとに申込を受けない (景品表示法の有利誤認を避ける)。
+# 数え方: CAPACITY_START 以降に決済が完了した申込 (webhook が cap:{id} に rid を入れる) ＋ 決済画面を開いている途中の申込
+# (cap:hold:{id}・決済画面の期限 CAPACITY_HOLD_SEC まで)。退塾で cap:{id} から抜けても枠は戻さない (第1期の枠は増やさない)。
+# KV (Upstash) が読めないときは、限定クラスの申込を止める (6人目を通さないため)。いまの受講者 (CAPACITY_START より前) は数えない。
+# api/stripe-webhook.py の CAPACITY_COURSES / CAPACITY_START と同じ値にすること。
+CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5}
+CAPACITY_START = 1797433200          # 2026-12-17 00:00 JST
+CAPACITY_CHECKOUT_SEC = 1800 + 600    # 決済画面の期限 40 分 (Stripe は作成から 30 分以上が必要。顧客の照会で遅れても下回らない余裕)
+CAPACITY_HOLD_SEC = CAPACITY_CHECKOUT_SEC + 3600  # 枠を押さえておく時間 (決済画面の期限＋webhook の遅れの余裕 1 時間)
+
+
+def _kv_result(res):
+    return res.get("result") if isinstance(res, dict) else None
+
+
+def _capacity_taken(course_id, now=None, exclude=()):
+    """そのクラスの第1期の使用数 (完了＋決済画面を開いている途中)。KV が読めなければ None。
+    exclude: 数えない押さえ (同じ申込者の前の申込。前の決済画面もまだ払えるので、押さえは外さずに残す)"""
+    now = int(now or time.time())
+    # 押さえを先に読み、完了を後に読む。webhook は「完了に入れる→押さえを外す」の順なので、この順なら間の 1 人を数え落とさない
+    _redis_safe("ZREMRANGEBYSCORE", f"cap:hold:{course_id}", "-inf", str(now))
+    holds = _kv_result(_redis_safe("ZRANGEBYSCORE", f"cap:hold:{course_id}", str(now), "+inf"))
+    if holds is None or not isinstance(holds, list):
+        return None
+    done = _kv_result(_redis_safe("ZRANGE", f"cap:{course_id}", "0", "-1"))
+    if done is None or not isinstance(done, list):
+        return None
+    return len(set(done) | (set(holds) - set(exclude)))
+
+
+def _capacity_done(course_id):
+    """決済が完了した数だけ (表示用)。KV が読めなければ None"""
+    done = _kv_result(_redis_safe("ZRANGE", f"cap:{course_id}", "0", "-1"))
+    return len(done) if isinstance(done, list) else None
+
+
+def _capacity_full_list(now=None):
+    """満員のクラスの id の一覧 (読めないクラスは入れない)。申込書・HP の表示用。
+    「受付は終了」と出すので、決済が完了した数だけで決める (決済の途中の人は数えない。途中の人で埋まっているときは申込の側で止める)"""
+    out = []
+    for cid, cap in CAPACITY_COURSES.items():
+        n = _capacity_done(cid)
+        if n is not None and n >= cap:
+            out.append(cid)
+    return out
+
+
+def _capacity_reserve(courses, registration_id, now=None, exclude=()):
+    """限定クラスを含む申込なら、決済画面を開く前に枠を押さえる。
+    戻り値: (ok, 満員のクラスid の一覧, KV が読めなかったか)。ok=False のときは押さえた分を戻してある"""
+    now = int(now or time.time())
+    limited = [c for c in courses if c in CAPACITY_COURSES]
+    if not limited:
+        return True, [], False
+    held, full, unknown = [], [], False
+    for cid in limited:
+        r = _redis_safe("ZADD", f"cap:hold:{cid}", str(now + CAPACITY_HOLD_SEC), registration_id)
+        if _kv_result(r) is None:
+            unknown = True
+            break
+        held.append(cid)
+        n = _capacity_taken(cid, now, exclude)
+        if n is None:
+            unknown = True
+            break
+        if n > CAPACITY_COURSES[cid]:
+            full.append(cid)
+    if unknown or full:
+        _capacity_release(held, registration_id)
+        return False, full, unknown
+    return True, [], False
+
+
+def _capacity_applicant_key(clean):
+    """同じ申込者 (保護者のメール＋生徒名) を見分ける鍵。送り直したときに前の押さえを外すのに使う"""
+    import hashlib
+    raw = (str(clean.get("email") or "").strip().lower() + "|" + re.sub(r"\s+", "", str(clean.get("studentName") or ""))).encode("utf-8")
+    return "cap:who:" + hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _capacity_previous(clean, registration_id):
+    """同じ申込者 (メール＋生徒名) の前の申込の rid。送り直した人が自分の前の押さえで満員と言われないよう、数えるときだけ除く。
+    前の押さえは外さない: 前の決済画面は期限まで払えるので、外すとその間に他の人が入り 6 人目になりうる
+    (本人が一時的に 2 枠を押さえる形になるが、多く止める側の誤りなので定員は超えない)"""
+    key = _capacity_applicant_key(clean)
+    prev = _kv_result(_redis_safe("GET", key))
+    return key, ((prev,) if isinstance(prev, str) and prev and prev != registration_id else ())
+
+
+def _capacity_release(courses, registration_id):
+    for cid in courses:
+        if cid in CAPACITY_COURSES:
+            _redis_safe("ZREM", f"cap:hold:{cid}", registration_id)
 
 
 # ─────────────── Upstash Redis (オプション、未設定なら skip) ───────────────
@@ -465,7 +562,7 @@ def _create_or_find_customer(secret_key, payload, registration_id, metadata):
     return _stripe_post(secret_key, "customers", form, idempotency_key=idempotency)
 
 
-def _create_checkout_session(secret_key, payload, fee, breakdown, registration_id, base_url):
+def _create_checkout_session(secret_key, payload, fee, breakdown, registration_id, base_url, expires_at=None):
     """🆕 v2 (2026-05-13 CRITICAL fix): mode=setup でカード保存のみ (即課金なし)。
 
     変更点:
@@ -516,6 +613,8 @@ def _create_checkout_session(secret_key, payload, fee, breakdown, registration_i
         ("success_url", f"{base_url}/payment/register-complete.html?session_id={{CHECKOUT_SESSION_ID}}"),
         ("cancel_url", f"{base_url}/payment/register.html?canceled=1"),
     ]
+    if expires_at:
+        form.append(("expires_at", str(int(expires_at))))   # 第1期の定員のクラス: 枠を押さえる時間と決済画面の期限をそろえる
     for k, v in metadata.items():
         if v is None:
             continue
@@ -529,7 +628,7 @@ def _create_checkout_session(secret_key, payload, fee, breakdown, registration_i
     return session
 
 
-def _create_first_charge_session(secret_key, payload, fee, breakdown, registration_id, base_url, return_base):
+def _create_first_charge_session(secret_key, payload, fee, breakdown, registration_id, base_url, return_base, expires_at=None):
     """🆕 2026-09-17 入塾申込書からの初回決済: mode=payment で
     入塾金 (ENTRY_FEE) + 設備費 + 各コースの初月受講料 (満額) をその場で決済し、同じカードを保存する
     (payment_intent_data[setup_future_usage]=off_session → 月末バッチが同じ PaymentMethod で翌月以降を引き落とす)。
@@ -596,6 +695,8 @@ def _create_first_charge_session(secret_key, payload, fee, breakdown, registrati
         ("success_url", f"{return_base}/enroll-thanks.html?session_id={{CHECKOUT_SESSION_ID}}"),
         ("cancel_url", f"{return_base}/enroll-thanks.html?canceled=1"),
     ]
+    if expires_at:
+        form.append(("expires_at", str(int(expires_at))))   # 第1期の定員のクラス: 枠を押さえる時間と決済画面の期限をそろえる
     # 明細: 入塾金 → 各コース (初月) → 設備費。金額はすべてサーバ側カタログ (クライアントの金額は使わない)
     items = [(ENTRY_FEE_NAME + "（初回のみ）", ENTRY_FEE)]
     for c, info, price, extra in _course_prices(payload["courses"]):
@@ -628,6 +729,7 @@ def _create_first_charge_session(secret_key, payload, fee, breakdown, registrati
 
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
+        cap_reserved = False
         try:
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length > 0 else b""
@@ -719,15 +821,40 @@ class handler(BaseHTTPRequestHandler):
                 proto = self.headers.get("X-Forwarded-Proto") or "https"
                 base_url = f"{proto}://{host}"
 
+            # 第1期の定員 (2026-12-17): 限定クラスを含む申込は、決済画面を開く前に枠を押さえる。満員なら決済に進ませない
+            cap_limited = any(c in CAPACITY_COURSES for c in clean["courses"])
+            cap_key, cap_prev = _capacity_previous(clean, registration_id) if cap_limited else (None, ())
+            cap_ok, cap_full, cap_unknown = _capacity_reserve(clean["courses"], registration_id, exclude=cap_prev)
+            if cap_ok and cap_limited:
+                cap_reserved = True
+                _redis_safe("SET", cap_key, registration_id, "EX", str(CAPACITY_HOLD_SEC))
+            if not cap_ok:
+                if cap_unknown:
+                    _log(f"capacity: KV unavailable reg={registration_id} courses={clean['courses']}")
+                    _json(self, 503, {"error": "CAPACITY_UNKNOWN",
+                                      "message": "ただいま定員の確認ができません。少し時間をおいてお試しいただくか、公式 LINE にご連絡ください。"})
+                    return
+                names = "・".join(COURSES[c].get("label") or COURSES[c]["name"] for c in cap_full)
+                _log(f"capacity: full reg={registration_id} full={cap_full}")
+                _json(self, 409, {"error": "CLASS_FULL", "fullCourses": cap_full,
+                                  "message": f"{names} は第1期の定員（5名）に達しているため、いまはお申し込みいただけません（お支払いの途中の方の分が空くと、また選べるようになることがあります）。"})
+                return
+            cap_expires = int(time.time()) + CAPACITY_CHECKOUT_SEC if cap_limited else None
+
             first_charge = bool(clean.get("firstCharge"))
             # 申込書 (Netlify) に戻す URL: 許可済み Origin があればそこへ、無ければ env ENROLL_RETURN_BASE、それも無ければ既定の申込書サイト
             return_base = _cors_origin(self) or os.environ.get("ENROLL_RETURN_BASE", "").strip().rstrip("/") \
                 or CORS_ORIGINS_DEFAULT.split(",")[0].strip()
             try:
-                if first_charge:
-                    session = _create_first_charge_session(secret_key, clean, fee, breakdown, registration_id, base_url, return_base)
-                else:
-                    session = _create_checkout_session(secret_key, clean, fee, breakdown, registration_id, base_url)
+                try:
+                    if first_charge:
+                        session = _create_first_charge_session(secret_key, clean, fee, breakdown, registration_id, base_url, return_base,
+                                                               expires_at=cap_expires)
+                    else:
+                        session = _create_checkout_session(secret_key, clean, fee, breakdown, registration_id, base_url, expires_at=cap_expires)
+                except BaseException:
+                    _capacity_release(clean["courses"], registration_id)   # 決済画面を作れなかったときは押さえた枠を戻す
+                    raise
             except urllib.error.HTTPError as e:
                 detail = ""
                 stripe_error_code = ""
@@ -767,6 +894,7 @@ class handler(BaseHTTPRequestHandler):
             checkout_url = session.get("url")
             session_id = session.get("id")
             if not checkout_url:
+                _capacity_release(clean["courses"], registration_id)
                 _json(self, 502, {"error": "NO_CHECKOUT_URL", "message": "Stripe からURLが返却されませんでした"})
                 return
 
@@ -808,10 +936,30 @@ class handler(BaseHTTPRequestHandler):
                 resp["firstTotal"] = record["first_total"]
                 resp["entryFee"] = ENTRY_FEE
                 resp["startMonth"] = record["start_month"]   # "YYYY-MM"。申込書が完了画面に「◯月分」と出す
+            if cap_expires:
+                resp["expiresAt"] = cap_expires   # 第1期の定員のクラス: 決済画面の期限 (40 分)。申込書の使い回し・「再開」ボタンをこの時刻で止める
             _json(self, 200, resp)
         except Exception as e:
             _log(f"register-subscribe internal error: {e!r}")
+            if cap_reserved:   # 決済画面の URL を返せなかった → 押さえた枠を戻す
+                try:
+                    _capacity_release(clean["courses"], registration_id)
+                except Exception:
+                    pass
             _json(self, 500, {"error": "INTERNAL_ERROR", "message": "システムエラーが発生しました。塾長にご連絡ください。"})
+
+    def do_GET(self):
+        """第1期の定員の表示用 (2026-12-17): GET ?capacity=1 → {"full": [満員のクラスid]}。残りの数は出さない (塾長の決定)。
+        申込書 (Netlify) と HP が、満員のクラスを選べなくする・「満員」と出すのに使う。止める本体は do_POST の _capacity_reserve"""
+        try:
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if q.get("capacity", [""])[0] != "1":
+                _json(self, 404, {"error": "NOT_FOUND"})
+                return
+            _json(self, 200, {"ok": True, "full": _capacity_full_list(), "limited": sorted(CAPACITY_COURSES)})
+        except Exception as e:
+            _log(f"capacity GET error: {e!r}")
+            _json(self, 200, {"ok": False, "full": [], "limited": sorted(CAPACITY_COURSES)})
 
     def do_OPTIONS(self):
         # CORS preflight: 申込書 (Netlify・別オリジン) からの fetch 用。許可リスト外の Origin にはヘッダを付けない
@@ -820,7 +968,7 @@ class handler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
