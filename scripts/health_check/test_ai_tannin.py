@@ -140,7 +140,22 @@ def main():
     client.post("/api/admin/ai-tannin", headers=AH, json={"action": "save_cfg", "mode": "live", "targets": {"A": [a], "B": [b], "C": [c_sid]}})
     reply["v"]["drill"] = {"pick": 0, "reason": "時制", "tip": "注意"}
     r = mod._ai_tannin_run(hour=13)
-    check("live は考えたその場で届く (B 組・標準)", msgs(b) == 1 and drills(b) == 1, (msgs(b), drills(b)))
+    # 2026-12-17: 自動でも「初めて送る相手」は止めて ✔ 待ちに残す
+    run13 = mod._ai_tannin_kv_get(r["key"]) or {}
+    it13 = [x for x in run13.get("items") or [] if x["sid"] == b]
+    check("live でも初めて送る相手は止める (✔ 待ち・理由つき・何も届かない)",
+          msgs(b) == 0 and drills(b) == 0 and it13 and it13[0]["status"] == "proposed" and any("初めて" in h for h in it13[0].get("hold") or []),
+          (msgs(b), drills(b), it13))
+    conn = mod.db(); c = conn.cursor()
+    c.execute("INSERT INTO messages (sender_type, recipient_type, recipient_id, subject, body, sent_via, created_at) "
+              "VALUES ('admin', 'student', ?, ?, '前のアドバイス', 'in_app', datetime('now', '-3 days'))", (b, mod._AI_TANNIN_ADVICE_SUBJECT))
+    c.execute("INSERT INTO question_attempts (student_id, source, subject, topic, is_correct, created_at) VALUES (?, 'practice', 'english', '時制', 1, CURRENT_TIMESTAMP)", (b,))
+    conn.commit(); conn.close()
+    r = mod._ai_tannin_run(hour=14)
+    check("live は考えたその場で届く (前に送ったことがある・文面と問題が合う・止める理由なし)", msgs(b) == 2 and drills(b) == 1, (msgs(b), drills(b), r))
+    run14 = mod._ai_tannin_kv_get(r["key"]) or {}
+    check("自動で届けた分も回の記録に残る (status=done・auto・result)",
+          any(x["sid"] == b and x["status"] == "done" and x.get("auto") and (x.get("result") or {}).get("advice") == "sent" for x in run14.get("items") or []), run14)
     n0 = len(calls)
     mod._ai_tannin_run(hour=16)
     check("記録が増えていない生徒は 7 時以外の回で見ない", len(calls) == n0, [x["student_id"] for x in calls[n0:]])
@@ -155,6 +170,48 @@ def main():
     check("parts が配列でなければ 400", client.post("/api/admin/ai-tannin", headers=AH, json={"action": "reject", "key": old, "idx": [0], "parts": "advice"}).status_code == 400)
     client.post("/api/admin/ai-tannin", headers=AH, json={"action": "save_cfg", "mode": "off"})
     check("停止中は run_now が 409", client.post("/api/admin/ai-tannin", headers=AH, json={"action": "run_now"}).status_code == 409)
+
+    print("[8] 自動のときに塾長へ回すもの (2026-12-17)")
+    st_ok = {"advice_total": 3, "last_advice_at": None, "last_activity_at": None, "recent_drills": []}
+    import datetime as _dt
+    def ago(h):
+        return (_dt.datetime.utcnow() - _dt.timedelta(hours=h)).strftime("%Y-%m-%d %H:%M:%S")
+    st_ok["last_activity_at"] = ago(20)
+    st_ok["last_advice_at"] = ago(24 * 4)
+    # 12/17 16:02 の本番の提案 (#25312): 問題は「否定・倒置」・文面は接続詞の while の話
+    real = {"advice": {"body": "12/1に届いた接続詞の10問、11/28の3/10から5/10まで上がりましたね。提出まで続けられているのがとても心強いです。\n12/16に届いた接続詞の10問は、まず while が出てくる問題から先に解いてみましょう。いま一番取りこぼしやすいのは「〜する間に」の時の while です。\nヒントを1つ足すと、while の後ろが「was 〜ing」のような進行形になっていたら、時の意味のことが多いです。\n解き終わったら、while の問題で「時」か「対比」かを正しく決められたかを、解説で1問ずつ確かめてみてください。",
+                       "trigger": "接続詞3→5/10に上昇・新ドリル未提出"},
+            "drill": {"subject": "english", "unit": "否定・倒置"}}
+    h = mod._ai_tannin_hold_reasons(real, st_ok)
+    check("#25312 の待ち (否定・倒置の問題に while の文面) は「文面と問題が合っていない」で止まる", any("合っていない" in x for x in h), h)
+    good = {"advice": {"body": "比較の10問、6/10から8/10に上がりましたね。\nいま一番効くのは否定・倒置です。文頭の否定語のあとの語順を確かめましょう。\n解き終わったら間違えた問題の解説を読みましょう。", "trigger": "比較が伸びた"},
+            "drill": {"subject": "english", "unit": "否定・倒置"}}
+    check("問題の単元が文面に出ていれば止めない", mod._ai_tannin_hold_reasons(good, st_ok) == [], mod._ai_tannin_hold_reasons(good, st_ok))
+    check("問題だけ (文面なし) は止めない", mod._ai_tannin_hold_reasons({"advice": None, "drill": {"unit": "時制"}}, st_ok) == [])
+    check("「化学基礎 酸塩基」は「酸塩基」が文面にあれば合う",
+          mod._ai_tannin_hold_reasons({"advice": {"body": "酸塩基の中和の計算を1問ずつ確かめましょう。\nよくできています。", "trigger": ""}, "drill": {"unit": "化学基礎 酸塩基"}}, st_ok) == [])
+    def one(body, st=None, trig=""):
+        return mod._ai_tannin_hold_reasons({"advice": {"body": body, "trigger": trig}, "drill": None}, st or st_ok)
+    base = "時制の10問、よくできていました。\n間違えた問題を解き直しましょう。"
+    check("ふつうのアドバイスは止めない", one(base) == [], one(base))
+    check("保護者にふれると止める", any("保護者" in x for x in one(base + "\nおうちの方にも見せてみてください。")))
+    check("退塾・料金・クレームにふれると止める", any("退塾" in x for x in one(base, trig="月謝の話が出ていた")))
+    check("成績が下がったことにふれると止める", any("下がった" in x for x in one("模試の英語が10点下がってしまいましたね。\n時制から見直しましょう。")))
+    st_rest = dict(st_ok, last_activity_at=ago(24 * 9))
+    check("9 日休んでいて文面が休みにふれると止める", any("休んで" in x for x in one("しばらく間が空きましたね。\n1問だけ開いてみましょう。", st_rest)))
+    check("3 日の間で「間が空いて」は止めない (短い休み)", one("少し間が空いていますね。\n1問だけ開いてみましょう。", dict(st_ok, last_activity_at=ago(24 * 3)) ) == [])
+    check("15 日休んでいれば文面にかかわらず止める", any("長く休んでいる" in x for x in one(base, dict(st_ok, last_activity_at=ago(24 * 15)))))
+    check("初めて送る相手は止める", any("初めて" in x for x in one(base, dict(st_ok, advice_total=0))))
+    check("前のアドバイスから 48 時間たっていなければ止める", any("続けて" in x for x in one(base, dict(st_ok, last_advice_at=ago(30)))))
+    check("前のアドバイスから 3 日たっていれば止めない", one(base, dict(st_ok, last_advice_at=ago(72))) == [])
+    check("問題が付かないのに「今日〜を出しました」は止める", any("今日届く問題がない" in x for x in one("今日あなた向けに時制の10問を出しました。\nがんばりましょう。")))
+    check("今日届いた問題があれば「今日届いた」は止めない",
+          one("今日届いた時制のドリルを解いてみましょう。\nよくできています。", dict(st_ok, recent_drills=[{"assigned": mod._ai_tannin_jst_now().date().isoformat()}])) == [])
+    pv = client.post("/api/admin/ai-tannin", headers=AH, json={"action": "preview", "days": 3})
+    pj = pv.json() if pv.status_code == 200 else {}
+    check("試しの仕分け (preview) は 200・件数と理由を返す", pv.status_code == 200 and "items" in pj and pj["auto"] + pj["hold"] == len(pj["items"]), pv.text[:200])
+    src_html = open(os.path.join(REPO, "ceo.html"), encoding="utf-8").read()
+    check("CEO に止めた理由を出す (escape して)", "塾長の判断が要る" in src_html and "it.hold.map(_atE)" in src_html)
 
     print("[7] 細かい決まり")
     def setcfg(mode, **tg):

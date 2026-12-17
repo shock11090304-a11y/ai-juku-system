@@ -9945,7 +9945,7 @@ def _ai_tannin_state(sid: int) -> dict:
     t0, t1 = _ai_tannin_today_utc_bounds()
     st = {"open14": 0, "tannin_open": 0, "tannin_today": 0, "tannin_7d": 0, "units_3d": [], "advice_today": 0,
           "recent_drills": [], "recent_advice": [], "open_units": [], "ai_blocked": True, "band": "", "enrolled": False,
-          "last_activity": None}
+          "last_activity": None, "last_activity_at": None, "advice_total": 0, "last_advice_at": None}
     conn = db()
     try:
         c = conn.cursor()
@@ -9994,9 +9994,17 @@ def _ai_tannin_state(sid: int) -> dict:
             if at >= t0:
                 st["advice_today"] += 1
             st["recent_advice"].append({"at": _ai_tannin_jst_day(at), "body": str(x["body"] or "")[:300]})
+            if st["last_advice_at"] is None:
+                st["last_advice_at"] = at
+        # 🧑‍🏫 2026-12-17 自動にするときの「初めて送る相手」: これまでに学習アドバイスを 1 通でも送ったか (Mac の予約タスクの分も同じ件名)
+        c.execute("SELECT COUNT(*) AS n FROM messages WHERE recipient_type = 'student' AND recipient_id = ? AND sender_type = 'admin' "
+                  "AND subject = ?", (int(sid), _AI_TANNIN_ADVICE_SUBJECT))
+        x = c.fetchone()
+        st["advice_total"] = int((x["n"] if x else 0) or 0)
         c.execute("SELECT MAX(created_at) AS m FROM question_attempts WHERE student_id = ?", (int(sid),))
         x = c.fetchone()
         st["last_activity"] = _ai_tannin_jst_day(x["m"]) if x and x["m"] else None
+        st["last_activity_at"] = str(x["m"])[:19].replace("T", " ") if x and x["m"] else None
     except Exception as e:
         conn.rollback()
         log.warning(f"[AiTannin] state sid={sid} failed: {type(e).__name__}")
@@ -10159,7 +10167,9 @@ def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: boo
         "\n\n次の JSON だけを出力してください (前後の説明・コードフェンスなし):\n"
         '{"advice": {"send": true か false, "trigger": "送るきっかけ (10〜30字・塾長が読む)", '
         '"body": "生徒への本文 (3〜6行・改行で区切る・①できていること 1 つ → ②いま一番効くこと 1 つ (具体的に・小さく) → ③次に見ること。'
-        '問題を出すことは本文に書かない (出せたときだけ塾から一言添える)・3 日以上止まっていたら責めずに再開の小さな一歩を)"}, '
+        '問題を出すことは本文に書かない (出せたときだけ塾から一言添える)・3 日以上止まっていたら責めずに再開の小さな一歩を。'
+        '★drill を選ぶときは、②「いま一番効くこと」をその単元の話にし、単元名をそのまま書く (別の単元やほかのドリルを先にやるよう勧めない)。'
+        'drill を選ばないときは「今日〜を出しました／今日届いた」と書かない)"}, '
         '"drill": null か {"pick": 候補の番号, "reason": "選んだ理由 (10〜40字・塾長が読む)", "tip": "解くときの注意 (10〜30字)"}}'
     )
     return system, user
@@ -10216,6 +10226,74 @@ def _ai_tannin_plan_student(sid: int, group: str, inv: dict) -> Optional[dict]:
                          "title": _ai_tannin_drill_title(cnd["unit"], bool(cnd.get("passage"))),
                          "reason": res["drill"]["reason"], "tip": res["drill"]["tip"], "acc": cnd["acc"]}
     return item
+
+
+# 🧑‍🏫 2026-12-17 塾長「承認は面倒だから特別判断がいるもの以外は自動で送って」。自動 (live) のとき、次のどれかに当たる提案は
+#   実行せずに「✔ 待ち」(status=proposed) のまま残し、hold に理由を書く (CEO で理由を見て ✔ / ×)。塾長が ✔ したものはこの点検を通さない。
+#   ①文面と付ける問題が合っていない ②保護者にふれる ③成績が大きく下がった・長く休んでいる ④退塾・料金・クレームにふれる
+#   ⑤初めて送る相手 ⑥1 人に短い間に続けて送る。迷う所は止める側に倒す (止めすぎても塾長が ✔ すれば届く)。
+_AI_TANNIN_HOLD_GAP_H = 48          # ⑥ 前の学習アドバイスからこの時間たっていなければ止める
+_AI_TANNIN_HOLD_REST_DAYS = 7       # ③ 演習がこの日数以上止まっていて、文面が休みにふれるなら止める
+_AI_TANNIN_HOLD_LONG_REST_DAYS = 14 # ③ この日数以上止まっていれば文面にかかわらず止める
+_AI_TANNIN_HOLD_PARENT = re.compile(r"保護者|お父|お母|ご両親|両親|親御|ご家族|家族|ご家庭|家庭|おうちの方|お家の方")
+_AI_TANNIN_HOLD_MONEY = re.compile(r"退塾|休塾|やめたい|辞めたい|辞め|解約|料金|月謝|授業料|返金|お金|請求|クレーム|苦情|不満|納得")
+_AI_TANNIN_HOLD_DROP = re.compile(r"下が(っ|り|る)|落ち(て|た|込)|低下|ダウン|悪化|伸び悩")
+_AI_TANNIN_HOLD_REST = re.compile(r"休ん|止ま(っ|り)|空い|間が|久しぶり|しばらく|ご無沙汰")
+_AI_TANNIN_HOLD_TODAY_DRILL = re.compile(r"今日(あなた向けに)?.{0,20}(出しました|届いた|届きました|配りました)")
+
+
+def _ai_tannin_unit_words(unit: str) -> list:
+    """単元名 → 文面に出てほしい語 (2 字以上)。「化学基礎 酸塩基」→ [酸塩基]、「否定・倒置」→ [否定, 倒置]。"""
+    u = str(unit or "").strip()
+    if " " in u:
+        u = u.split(" ", 1)[1]   # 科目名の前置きを外す (古文 文法(助動詞) → 文法(助動詞))
+    words = [w for w in re.split(r"[・／/、,，（）()\[\]「」\s　]+", u) if len(w) >= 2]
+    return words or ([u] if u else [])
+
+
+def _ai_tannin_hours_since(ts: Optional[str]) -> Optional[float]:
+    if not ts:
+        return None
+    try:
+        d = datetime.strptime(str(ts)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return (datetime.now(timezone.utc).replace(tzinfo=None) - d).total_seconds() / 3600.0
+
+
+def _ai_tannin_hold_reasons(item: dict, st: dict) -> list:
+    """自動のときに塾長の判断へ回す理由 (空なら自動で届けてよい)。読むだけ。"""
+    reasons = []
+    adv = item.get("advice") or None
+    dr = item.get("drill") or None
+    body = str((adv or {}).get("body") or "")
+    text = body + "\n" + str((adv or {}).get("trigger") or "")
+    if adv and dr:
+        words = _ai_tannin_unit_words(dr.get("unit"))
+        if words and not any(w in body for w in words):
+            reasons.append(f"文面と問題が合っていない (問題は「{dr.get('unit')}」なのに、文面にその単元が出てこない)")
+    if adv and not dr and _AI_TANNIN_HOLD_TODAY_DRILL.search(body):
+        today = _ai_tannin_jst_now().date().isoformat()
+        if not any(d.get("assigned") == today for d in (st.get("recent_drills") or [])):
+            reasons.append("文面と問題が合っていない (文面は「今日の問題」にふれているが、今日届く問題がない)")
+    if adv and _AI_TANNIN_HOLD_PARENT.search(text):
+        reasons.append("保護者・家庭にふれている")
+    if adv and _AI_TANNIN_HOLD_MONEY.search(text):
+        reasons.append("退塾・料金・クレームにふれている")
+    if adv and _AI_TANNIN_HOLD_DROP.search(text):
+        reasons.append("成績が下がったことにふれている")
+    gap_h = _ai_tannin_hours_since(st.get("last_activity_at"))
+    rest_days = None if gap_h is None else gap_h / 24.0
+    if rest_days is not None and rest_days >= _AI_TANNIN_HOLD_LONG_REST_DAYS:
+        reasons.append(f"長く休んでいる (最後の演習から {int(rest_days)} 日)")
+    elif adv and _AI_TANNIN_HOLD_REST.search(text) and (rest_days is None or rest_days >= _AI_TANNIN_HOLD_REST_DAYS):
+        reasons.append("長く休んでいることにふれている" + (f" (最後の演習から {int(rest_days)} 日)" if rest_days is not None else " (演習の記録なし)"))
+    if adv and int(st.get("advice_total") or 0) == 0:
+        reasons.append("初めて送る相手 (学習アドバイスを送ったことがない)")
+    since = _ai_tannin_hours_since(st.get("last_advice_at"))
+    if adv and since is not None and since < _AI_TANNIN_HOLD_GAP_H:
+        reasons.append(f"続けて送ることになる (前のアドバイスから {int(since)} 時間)")
+    return reasons
 
 
 def _ai_tannin_drill_title(unit: str, passage: bool) -> str:
@@ -10381,11 +10459,22 @@ def _ai_tannin_run(*, hour: Optional[int] = None, full: Optional[bool] = None, s
         _ai_tannin_kv_set("ai_tannin:fp", fps)
         run = {"key": key, "at": _utc_naive_iso(), "mode": cfg["mode"], "source": source, "full": full, "looked": looked,
                "errors": errors, "items": items}
+        n_auto = n_hold = 0
         if cfg["mode"] == "live" and _ai_tannin_send_ok():   # 夜は届けない (✔ 待ちのまま残る)
             for it in items:
+                try:
+                    hold = _ai_tannin_hold_reasons(it, _ai_tannin_state(int(it["sid"])))
+                except Exception as e:
+                    hold = [f"点検できなかった ({type(e).__name__})"]
+                if hold:   # 特別な判断が要る → 塾長の ✔ を待つ (2026-12-17)
+                    it["hold"] = hold
+                    n_hold += 1
+                    continue
                 it["result"] = _ai_tannin_execute(it)
                 it["status"] = "done"
+                it["auto"] = True
                 it["done_at"] = _utc_naive_iso()
+                n_auto += 1
         with _AI_TANNIN_KV_LOCK:
             prev = _ai_tannin_kv_get(key)
             if isinstance(prev, dict) and prev.get("items"):
@@ -10405,8 +10494,9 @@ def _ai_tannin_run(*, hour: Optional[int] = None, full: Optional[bool] = None, s
                 conn.rollback()
             finally:
                 conn.close()
-        log.info(f"[AiTannin] run {key} mode={cfg['mode']} looked={looked} advice={n_adv} drill={n_drill} errors={errors}")
-        return {"ok": True, "key": key, "looked": looked, "advice": n_adv, "drill": n_drill, "errors": errors, "mode": cfg["mode"]}
+        log.info(f"[AiTannin] run {key} mode={cfg['mode']} looked={looked} advice={n_adv} drill={n_drill} auto={n_auto} hold={n_hold} errors={errors}")
+        return {"ok": True, "key": key, "looked": looked, "advice": n_adv, "drill": n_drill, "errors": errors, "mode": cfg["mode"],
+                "auto": n_auto, "hold": n_hold}
     finally:
         _AI_TANNIN_RUN_LOCK.release()
 
@@ -10514,6 +10604,28 @@ def admin_ai_tannin_post(payload: dict, authorization: Optional[str] = Header(No
             raise HTTPException(status_code=409, detail="この時刻の回はもう考えてあります (下の一覧を見てください)")
         threading.Thread(target=_ai_tannin_run, kwargs={"full": True if payload.get("full") else None, "source": "button"}, daemon=True).start()
         return {"ok": True, "started": True}
+    if action == "preview":
+        # 🧑‍🏫 2026-12-17: 自動にしたら「自動で届く／止める」をどう分けるかを、いまの状態で試す (読むだけ・何も送らない・記録も変えない)
+        try:
+            days = max(0, min(14, int(payload.get("days") or 3)))
+        except (TypeError, ValueError):
+            days = 3
+        cutoff = (_ai_tannin_jst_now().date() - timedelta(days=days)).isoformat()
+        out, cache = [], {}
+        for k in reversed(_ai_tannin_kv_get("ai_tannin:runs", []) or []):
+            if k.split(":")[2] < cutoff:
+                continue
+            run = _ai_tannin_kv_get(k)
+            if not isinstance(run, dict):
+                continue
+            for i, it in enumerate(run.get("items") or []):
+                sid = int(it.get("sid") or 0)
+                if sid not in cache:
+                    cache[sid] = _ai_tannin_state(sid)
+                out.append({"key": k, "idx": i, "sid": sid, "status": it.get("status"),
+                            "has_advice": bool(it.get("advice")), "drill_unit": (it.get("drill") or {}).get("unit"),
+                            "hold": _ai_tannin_hold_reasons(it, cache[sid])})
+        return {"ok": True, "items": out, "auto": sum(1 for x in out if not x["hold"]), "hold": sum(1 for x in out if x["hold"])}
     if action in ("approve", "reject"):
         key = str(payload.get("key") or "")
         if not key.startswith("ai_tannin:run:"):
