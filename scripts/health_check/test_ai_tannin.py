@@ -146,6 +146,15 @@ def main():
     check("live でも初めて送る相手は止める (✔ 待ち・理由つき・何も届かない)",
           msgs(b) == 0 and drills(b) == 0 and it13 and it13[0]["status"] == "proposed" and any("初めて" in h for h in it13[0].get("hold") or []),
           (msgs(b), drills(b), it13))
+    n_before = len(calls)
+    conn = mod.db(); c = conn.cursor()
+    c.execute("INSERT INTO question_attempts (student_id, source, subject, topic, is_correct, created_at) VALUES (?, 'practice', 'english', '時制', 0, CURRENT_TIMESTAMP)", (b,))
+    conn.commit(); conn.close()
+    mod._ai_tannin_run(hour=15)
+    check("止めた提案が ✔ 待ちのうちは、次の回でその子を考え直さない (待ちを積み上げない・AI を呼ばない)",
+          all(x["student_id"] != b for x in calls[n_before:]), [x["student_id"] for x in calls[n_before:]])
+    # 止めた提案を塾長が × にしたあとで、前のアドバイス (3 日前) がある状態にする
+    client.post("/api/admin/ai-tannin", headers=AH, json={"action": "reject", "key": r["key"], "idx": [i for i, x in enumerate(run13.get("items") or []) if x["sid"] == b]})
     conn = mod.db(); c = conn.cursor()
     c.execute("INSERT INTO messages (sender_type, recipient_type, recipient_id, subject, body, sent_via, created_at) "
               "VALUES ('admin', 'student', ?, ?, '前のアドバイス', 'in_app', datetime('now', '-3 days'))", (b, mod._AI_TANNIN_ADVICE_SUBJECT))
@@ -207,9 +216,47 @@ def main():
     check("問題が付かないのに「今日〜を出しました」は止める", any("今日届く問題がない" in x for x in one("今日あなた向けに時制の10問を出しました。\nがんばりましょう。")))
     check("今日届いた問題があれば「今日届いた」は止めない",
           one("今日届いた時制のドリルを解いてみましょう。\nよくできています。", dict(st_ok, recent_drills=[{"assigned": mod._ai_tannin_jst_now().date().isoformat()}])) == [])
+    def snap():
+        conn = mod.db(); c = conn.cursor()
+        c.execute("SELECT key, value FROM kv_settings ORDER BY key"); kv = [tuple(x) for x in c.fetchall()]
+        c.execute("SELECT COUNT(*) AS n FROM messages"); nm = c.fetchone()["n"]
+        c.execute("SELECT COUNT(*) AS n FROM grammar_drill_assignments"); nd = c.fetchone()["n"]
+        conn.close(); return kv, nm, nd
+    j = mod._ai_tannin_jst_now()
+    pkey = f"ai_tannin:run:{j.date().isoformat()}:05"
+    mod._ai_tannin_kv_set(pkey, {"key": pkey, "items": [dict(real, sid=b, group="A", status="proposed"), dict(good, sid=b, group="A", status="done")]})
+    mod._ai_tannin_kv_set("ai_tannin:runs", (mod._ai_tannin_kv_get("ai_tannin:runs", []) or []) + [pkey])
+    before = snap()
+    def dh(body, unit):
+        return mod._ai_tannin_hold_reasons({"advice": {"body": body, "trigger": ""}, "drill": {"unit": unit}}, st_ok)
+    check("「名詞・代名詞」の問題に「関係代名詞」の文面は合わない (短い語が別の単元名に当たっても数えない)",
+          any("合っていない" in x for x in dh("関係代名詞の which を見直しましょう。\nよくできています。", "名詞・代名詞")))
+    check("「形容詞・副詞」の問題に「関係副詞」の文面は合わない", any("合っていない" in x for x in dh("関係副詞の where を確かめましょう。\nいい調子です。", "形容詞・副詞")))
+    check("「分詞」の問題に「分詞構文」だけの文面は合わない", any("合っていない" in x for x in dh("分詞構文の主語を確かめましょう。\nいい調子です。", "分詞")))
+    check("「名詞・代名詞」の問題に「代名詞」の文面は合う", dh("代名詞の it と one の使い分けを見直しましょう。\nいい調子です。", "名詞・代名詞") == [])
+    check("「長文 Lv.1」の問題に「長文」の文面は合う", dh("長文の段落ごとの要点を一言でまとめましょう。\nいい調子です。", "長文 Lv.1") == [])
+    check("問題だけ (文面なし) でも初めての相手は止める",
+          any("初めて" in x for x in mod._ai_tannin_hold_reasons({"advice": None, "drill": {"unit": "時制"}}, dict(st_ok, advice_total=0, tannin_total=0))))
+    check("問題だけでも、前の問題から 48 時間たっていなければ止める",
+          any("続けて" in x for x in mod._ai_tannin_hold_reasons({"advice": None, "drill": {"unit": "時制"}}, dict(st_ok, last_tannin_at=ago(10)))))
+    check("演習・提出の記録がなければ止める", any("記録がない" in x for x in one(base, dict(st_ok, last_activity_at=None, last_done_at=None))))
+    check("ドリルの提出 (last_done_at) も演習の記録に数える", one(base, dict(st_ok, last_activity_at=None, last_done_at=ago(30))) == [])
+    check("「本日、〜の問題を用意しました」(問題なし) も止める", any("今日届く問題がない" in x for x in one("本日、関係詞の問題を用意しました。\nがんばりましょう。")))
+    check("「正答率が落ちました」「再開」も止める (9 日休み)", any("下がった" in x for x in one("正答率が先週より落ちました。\n見直しましょう。"))
+          and any("休んで" in x for x in one("また今日から再開しましょう。\n1問だけ。", st_rest)))
+    check("「家庭学習」「納得できるまで」「時間がない日」では止めない (9 日休みでも)",
+          one("家庭学習の時間を毎日10分。\n納得できるまで解説を読もう。\n時間がない日は3問だけ。", dict(st_ok, last_activity_at=ago(24 * 9))) == [],
+          one("家庭学習の時間を毎日10分。\n納得できるまで解説を読もう。\n時間がない日は3問だけ。", dict(st_ok, last_activity_at=ago(24 * 9))))
     pv = client.post("/api/admin/ai-tannin", headers=AH, json={"action": "preview", "days": 3})
     pj = pv.json() if pv.status_code == 200 else {}
     check("試しの仕分け (preview) は 200・件数と理由を返す", pv.status_code == 200 and "items" in pj and pj["auto"] + pj["hold"] == len(pj["items"]), pv.text[:200])
+    mine = [x for x in pj.get("items") or [] if x["key"] == pkey]
+    check("preview は ✔ 待ちの提案だけを試す・#25312 型は止める", len(mine) == 1 and any("合っていない" in h for h in mine[0]["hold"]), mine)
+    check("preview は何も書かない (kv・メッセージ・ドリルが変わらない)", snap() == before)
+    check("preview は管理者だけ", client.post("/api/admin/ai-tannin", json={"action": "preview"}).status_code in (401, 403))
+    na = msgs(b)
+    rr = client.post("/api/admin/ai-tannin", headers=AH, json={"action": "approve", "key": pkey, "idx": [0], "parts": ["advice"]})
+    check("止めた提案も塾長が ✔ すれば (点検を通さずに) 実行に進む", rr.status_code == 200 and (rr.json().get("done") or [{}])[0].get("status") == "done", rr.text[:300])
     src_html = open(os.path.join(REPO, "ceo.html"), encoding="utf-8").read()
     check("CEO に止めた理由を出す (escape して)", "塾長の判断が要る" in src_html and "it.hold.map(_atE)" in src_html)
 

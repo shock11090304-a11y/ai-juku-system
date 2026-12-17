@@ -650,7 +650,7 @@
       </div>
       <div style="font-size:0.74rem;color:#a1a1aa;line-height:1.65;margin-bottom:0.55rem;">
         対象の生徒ごとに、Opus 5.5 が学習データを読んで「いま言う意味があるアドバイス」と「弱点の問題 (レビュー済みの単元から)」を考えます (名前は AI に渡していません)。
-        <b style="color:#fcd34d;">確認モード</b>の間は、下の一覧で <b>✔ した分だけ</b>生徒に届きます。<b>自動</b>にすると考えたその場で届き、<b>特別な判断が要るもの</b> (文面と問題が合っていない・保護者・成績の大きな下がり・長い休み・退塾/料金/クレーム・初めて送る相手・続けて送る) <b>だけ</b>が「✔ 待ち」で残ります (理由を表示します)。届けた分も下の一覧で後から見られます。
+        <b style="color:#fcd34d;">確認モード</b>の間は、下の一覧で <b>✔ した分だけ</b>生徒に届きます。<b>自動</b>にすると考えたその場で届き、<b>特別な判断が要るもの</b> (文面と問題が合っていない・保護者・成績の下がりや長い休みにふれる・長く休んでいる・退塾/料金/クレーム・初めて送る相手・続けて送る) <b>だけ</b>が「✔ 待ち」で残ります (理由を表示します)。届けた分も下の一覧で後から見られます。
         アドバイスは 1 日 1 通まで・AI担任の問題は未提出がある間は足さない・1 週 4 本まで・夜 22 時〜朝 7 時は届けません。Mac の予約タスク「AI担任」が配った分・送った分も数えるので、同時に動いても二重にはなりません。質問への返事はまだ Mac の予約タスクです。
       </div>
       <details id="atCfgBox" style="background:rgba(0,0,0,0.18);border-radius:8px;padding:0.5rem 0.7rem;margin-bottom:0.6rem;">
@@ -16669,7 +16669,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
         + (nT ? '' : ' <span style="color:#fbbf24;">← ⚙️ で対象の生徒を入れるまで何もしません</span>') + '</div>';
       var html = (d.runs || []).map(function (run) {
         var items = run.items || [];
-        var pend = items.map(function (it, i) { return it.status === 'proposed' ? i : -1; }).filter(function (i) { return i >= 0; });
+        var pend = items.map(function (it, i) { return (it.status === 'proposed' && !(it.hold && it.hold.length)) ? i : -1; }).filter(function (i) { return i >= 0; });   // 止めた提案はまとめて届けない (1 件ずつ理由を見て ✔)
         var rows = items.map(function (it, i) {
           var who = st[String(it.sid)] || {};
           var stJa = { running: '<span style="color:#94a3b8;">届けています…</span>', proposed: '<span style="color:#fbbf24;">✔ 待ち</span>', done: '<span style="color:#86efac;">' + (it.auto ? '自動で実行' : '実行済み') + '</span>', rejected: '<span style="color:#a1a1aa;">× 送らない</span>' }[it.status] || _atE(it.status);
@@ -16686,7 +16686,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
         }).join('');
         return '<div style="margin:0.6rem 0 1rem;"><div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;font-size:0.82rem;color:#cbd5e1;"><b>' + _atE(_atJst(run.at)) + ' の回</b>'
           + '<span style="color:#94a3b8;">見た ' + Number(run.looked || 0) + ' 名・提案 ' + items.length + ' 件' + (run.errors ? '・失敗 ' + Number(run.errors) : '') + (run.mode === 'live' ? '・自動で実行 ' + items.filter(function (x) { return x.auto; }).length + ' 件' + (items.some(function (x) { return x.hold && x.hold.length; }) ? '・止めた ' + items.filter(function (x) { return x.hold && x.hold.length; }).length + ' 件' : '') : '') + '</span>'
-          + (pend.length ? '<button type="button" data-at-act="approve" data-at-key="' + _atE(run.key) + '" data-at-idx="' + pend.join(',') + '" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.2rem 0.7rem;border-radius:6px;font-size:0.74rem;font-weight:800;cursor:pointer;">✔ この回の ' + pend.length + ' 件をまとめて届ける</button>' : '')
+          + (pend.length ? '<button type="button" data-at-act="approve" data-at-key="' + _atE(run.key) + '" data-at-idx="' + pend.join(',') + '" style="background:rgba(34,197,94,0.16);color:#bbf7d0;border:1px solid rgba(34,197,94,0.5);padding:0.2rem 0.7rem;border-radius:6px;font-size:0.74rem;font-weight:800;cursor:pointer;">✔ この回の ' + pend.length + ' 件をまとめて届ける</button>' + (items.some(function (x) { return x.status === 'proposed' && x.hold && x.hold.length; }) ? '<span style="font-size:0.72rem;color:#fca5a5;">⚠️ 止めた提案は 1 件ずつ理由を見て ✔ してください</span>' : '') : '')
           + '</div>' + (rows || '<div style="color:#71717a;font-size:0.78rem;">この回は送る意味のある生徒がいませんでした。</div>') + '</div>';
       }).join('');
       var out = document.getElementById('atResult');
@@ -16732,7 +16732,9 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     }
     async function atAct(action, key, idx) {
       if (_atBusy) return;
-      if (action === 'approve' && !confirm((idx.length > 1 ? idx.length + ' 件' : 'この 1 件') + 'を生徒に届けます (取り消せません)。よろしいですか？')) return;
+      var _nHold = 0;
+      try { var _run = ((_atData || {}).runs || []).filter(function (r) { return r.key === key; })[0] || {}; idx.forEach(function (i) { var it = (_run.items || [])[i]; if (it && it.hold && it.hold.length) _nHold++; }); } catch (_) {}
+      if (action === 'approve' && !confirm((idx.length > 1 ? idx.length + ' 件' : 'この 1 件') + 'を生徒に届けます (取り消せません)。' + (_nHold ? '\n\n⚠️ このうち ' + _nHold + ' 件は「塾長の判断が要る」で止めた提案です (保護者・退塾・初めて送る相手など)。理由を読みましたか？' : '') + '\nよろしいですか？')) return;
       _atBusy = true;
       var sec = document.getElementById('aiTanninSection');
       if (sec) Array.prototype.forEach.call(sec.querySelectorAll('button'), function (b) { b.disabled = true; b.style.opacity = '0.5'; });

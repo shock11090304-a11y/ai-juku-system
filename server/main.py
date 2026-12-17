@@ -9945,7 +9945,8 @@ def _ai_tannin_state(sid: int) -> dict:
     t0, t1 = _ai_tannin_today_utc_bounds()
     st = {"open14": 0, "tannin_open": 0, "tannin_today": 0, "tannin_7d": 0, "units_3d": [], "advice_today": 0,
           "recent_drills": [], "recent_advice": [], "open_units": [], "ai_blocked": True, "band": "", "enrolled": False,
-          "last_activity": None, "last_activity_at": None, "advice_total": 0, "last_advice_at": None}
+          "last_activity": None, "last_activity_at": None, "advice_total": 0, "last_advice_at": None,
+          "tannin_total": 0, "last_tannin_at": None, "last_done_at": None}
     conn = db()
     try:
         c = conn.cursor()
@@ -9976,6 +9977,14 @@ def _ai_tannin_state(sid: int) -> dict:
                     st["tannin_open"] += 1   # AI担任の未提出は古くても数える (SKILL 2 章: 未提出があれば足さない)
                 if at >= d14:
                     st["open14"] += 1
+            if tannin:
+                st["tannin_total"] += 1   # 直近 90 日に AI担任が出した問題 (「初めて送る相手」の判定・2026-12-17)
+                if not st["last_tannin_at"] or at > st["last_tannin_at"]:
+                    st["last_tannin_at"] = at
+            if done and x["completed_at"]:
+                ct = str(x["completed_at"])[:19].replace("T", " ")
+                if not st["last_done_at"] or ct > st["last_done_at"]:
+                    st["last_done_at"] = ct   # ドリルの提出は question_attempts に入らない → 休みの判定に足す
             if tannin and at >= t0:
                 st["tannin_today"] += 1
             if tannin and at >= d7:
@@ -10235,20 +10244,61 @@ def _ai_tannin_plan_student(sid: int, group: str, inv: dict) -> Optional[dict]:
 _AI_TANNIN_HOLD_GAP_H = 48          # ⑥ 前の学習アドバイスからこの時間たっていなければ止める
 _AI_TANNIN_HOLD_REST_DAYS = 7       # ③ 演習がこの日数以上止まっていて、文面が休みにふれるなら止める
 _AI_TANNIN_HOLD_LONG_REST_DAYS = 14 # ③ この日数以上止まっていれば文面にかかわらず止める
-_AI_TANNIN_HOLD_PARENT = re.compile(r"保護者|お父|お母|ご両親|両親|親御|ご家族|家族|ご家庭|家庭|おうちの方|お家の方")
-_AI_TANNIN_HOLD_MONEY = re.compile(r"退塾|休塾|やめたい|辞めたい|辞め|解約|料金|月謝|授業料|返金|お金|請求|クレーム|苦情|不満|納得")
-_AI_TANNIN_HOLD_DROP = re.compile(r"下が(っ|り|る)|落ち(て|た|込)|低下|ダウン|悪化|伸び悩")
-_AI_TANNIN_HOLD_REST = re.compile(r"休ん|止ま(っ|り)|空い|間が|久しぶり|しばらく|ご無沙汰")
-_AI_TANNIN_HOLD_TODAY_DRILL = re.compile(r"今日(あなた向けに)?.{0,20}(出しました|届いた|届きました|配りました)")
+_AI_TANNIN_HOLD_PARENT = re.compile(r"保護者|お父|お母|ご両親|両親|親御|ご家族|ご家庭|おうちの方|お家の方")
+_AI_TANNIN_HOLD_MONEY = re.compile(r"退塾|休塾|やめたい|辞めたい|辞め|解約|料金|月謝|授業料|返金|お金|請求|クレーム|苦情|不満")
+_AI_TANNIN_HOLD_DROP = re.compile(r"下が(っ|り|る)|落ち(て|た|込|る|ま)|低下|ダウン|悪化|伸び悩|減っ|下回|割を切|苦戦")
+_AI_TANNIN_HOLD_REST = re.compile(r"休ん|止ま(っ|り)|間が空|あいだが空|空いて|久しぶり|しばらく|ご無沙汰|再開|離れ")
+_AI_TANNIN_HOLD_TODAY_DRILL = re.compile(r"(今日|本日)[^。\n]{0,30}(問題|ドリル|[0-9０-９]+問)[^。\n]{0,15}(出し|届|配|用意|送)|(問題|ドリル)を(今日|本日)")
 
 
 def _ai_tannin_unit_words(unit: str) -> list:
     """単元名 → 文面に出てほしい語 (2 字以上)。「化学基礎 酸塩基」→ [酸塩基]、「否定・倒置」→ [否定, 倒置]。"""
     u = str(unit or "").strip()
-    if " " in u:
-        u = u.split(" ", 1)[1]   # 科目名の前置きを外す (古文 文法(助動詞) → 文法(助動詞))
-    words = [w for w in re.split(r"[・／/、,，（）()\[\]「」\s　]+", u) if len(w) >= 2]
+    if " " in u and not re.fullmatch(r"\s*(Lv|ＬＶ|lv)?\.?[0-9０-９]+\s*", u.split(" ", 1)[1]):
+        u = u.split(" ", 1)[1]   # 科目名の前置きを外す (古文 文法(助動詞) → 文法(助動詞))。「長文 Lv.1」は外さない
+    words = []
+    for w in re.split(r"[・／/、,，（）()\[\]「」\s　]+|と", u):
+        if re.fullmatch(r"(Lv|ＬＶ|lv)?\.?[0-9０-９]+(級)?", w or ""):
+            continue   # 「長文 Lv.1」の Lv.1・「準1級」は文面に書かれにくい
+        if w.startswith("長文") and len(w) > 2:
+            words += ["長文", w[2:]]
+            continue
+        words.append(w)
+    words = [w for w in words if len(w) >= 2]
     return words or ([u] if u else [])
+
+
+def _ai_tannin_all_unit_words() -> set:
+    """ほかの単元名 (英文法・中学・高校) の語。短い語が長い別の単元名の一部として当たるのを消すのに使う。"""
+    out = set(["関係代名詞", "関係副詞", "分詞構文", "英文法", "二乗に比例", "反比例", "間接疑問", "代名詞"])
+    try:
+        names = list(GRAMMAR_UNITS)
+        for v in (_GRAMMAR_SUBJECT_UNIT_ORDER or {}).values():
+            names += list(v)
+    except Exception:
+        names = []
+    for n in names:
+        for w in re.split(r"[・／/、,，（）()\[\]「」\s　]+", str(n)):
+            if len(w) >= 2:
+                out.add(w)
+    return out
+
+
+def _ai_tannin_body_mentions_unit(body: str, unit: str) -> bool:
+    """文面に単元が出てくるか。短い語 (名詞・副詞・分詞・比例・文法) が別の長い単元名 (関係代名詞・関係副詞・分詞構文・二乗に比例・英文法) の
+    一部として当たっただけなら数えない (2026-12-17 点検の指摘)。"""
+    words = _ai_tannin_unit_words(unit)
+    if not words:
+        return True
+    longer = _ai_tannin_all_unit_words()
+    for w in words:
+        b = body
+        for t in sorted(longer, key=len, reverse=True):
+            if w in t and t != w and t not in words:
+                b = b.replace(t, "＿" * len(t))
+        if w in b:
+            return True
+    return False
 
 
 def _ai_tannin_hours_since(ts: Optional[str]) -> Optional[float]:
@@ -10269,8 +10319,7 @@ def _ai_tannin_hold_reasons(item: dict, st: dict) -> list:
     body = str((adv or {}).get("body") or "")
     text = body + "\n" + str((adv or {}).get("trigger") or "")
     if adv and dr:
-        words = _ai_tannin_unit_words(dr.get("unit"))
-        if words and not any(w in body for w in words):
+        if not _ai_tannin_body_mentions_unit(body, dr.get("unit")):
             reasons.append(f"文面と問題が合っていない (問題は「{dr.get('unit')}」なのに、文面にその単元が出てこない)")
     if adv and not dr and _AI_TANNIN_HOLD_TODAY_DRILL.search(body):
         today = _ai_tannin_jst_now().date().isoformat()
@@ -10282,17 +10331,21 @@ def _ai_tannin_hold_reasons(item: dict, st: dict) -> list:
         reasons.append("退塾・料金・クレームにふれている")
     if adv and _AI_TANNIN_HOLD_DROP.search(text):
         reasons.append("成績が下がったことにふれている")
-    gap_h = _ai_tannin_hours_since(st.get("last_activity_at"))
+    last_act = max([x for x in (st.get("last_activity_at"), st.get("last_done_at")) if x] or [None], key=lambda v: v or "")
+    gap_h = _ai_tannin_hours_since(last_act)
     rest_days = None if gap_h is None else gap_h / 24.0
-    if rest_days is not None and rest_days >= _AI_TANNIN_HOLD_LONG_REST_DAYS:
+    if rest_days is None:
+        reasons.append("演習・提出の記録がない (休んでいるかどうか分からない)")
+    elif rest_days >= _AI_TANNIN_HOLD_LONG_REST_DAYS:
         reasons.append(f"長く休んでいる (最後の演習から {int(rest_days)} 日)")
-    elif adv and _AI_TANNIN_HOLD_REST.search(text) and (rest_days is None or rest_days >= _AI_TANNIN_HOLD_REST_DAYS):
-        reasons.append("長く休んでいることにふれている" + (f" (最後の演習から {int(rest_days)} 日)" if rest_days is not None else " (演習の記録なし)"))
-    if adv and int(st.get("advice_total") or 0) == 0:
-        reasons.append("初めて送る相手 (学習アドバイスを送ったことがない)")
-    since = _ai_tannin_hours_since(st.get("last_advice_at"))
-    if adv and since is not None and since < _AI_TANNIN_HOLD_GAP_H:
-        reasons.append(f"続けて送ることになる (前のアドバイスから {int(since)} 時間)")
+    elif adv and _AI_TANNIN_HOLD_REST.search(text) and rest_days >= _AI_TANNIN_HOLD_REST_DAYS:
+        reasons.append(f"長く休んでいることにふれている (最後の演習から {int(rest_days)} 日)")
+    if (adv or dr) and int(st.get("advice_total") or 0) == 0 and int(st.get("tannin_total") or 0) == 0:
+        reasons.append("初めて送る相手 (学習アドバイスも AI担任の問題も送ったことがない)")
+    last_sent = max([x for x in (st.get("last_advice_at"), st.get("last_tannin_at")) if x] or [None], key=lambda v: v or "")
+    since = _ai_tannin_hours_since(last_sent)
+    if (adv or dr) and since is not None and since < _AI_TANNIN_HOLD_GAP_H:
+        reasons.append(f"続けて送ることになる (前のアドバイス・問題から {int(since)} 時間)")
     return reasons
 
 
@@ -10424,7 +10477,18 @@ def _ai_tannin_run(*, hour: Optional[int] = None, full: Optional[bool] = None, s
         fps = _ai_tannin_kv_get("ai_tannin:fp", {}) or {}
         inv = _ai_tannin_inventory()
         items, looked, n_adv, n_drill, errors = [], 0, 0, 0, 0
-        order = sorted(groups)
+        # 今日の回に ✔ 待ち (止めた提案を含む) が残っている子は、塾長が決めるまで考え直さない (待ちを積み上げない・AI を無駄に呼ばない・2026-12-17)
+        pending_today = set()
+        for k in (_ai_tannin_kv_get("ai_tannin:runs", []) or []):
+            if k.split(":")[2] != now.date().isoformat():
+                continue
+            for x in ((_ai_tannin_kv_get(k) or {}).get("items") or []):
+                if x.get("status") in ("proposed", "running"):
+                    try:
+                        pending_today.add(int(x.get("sid")))
+                    except (TypeError, ValueError):
+                        pass
+        order = sorted(sid for sid in groups if sid not in pending_today)
         if order:   # 毎回同じ子から始めない (上限で後ろの子がいつも見られないのを防ぐ)
             k0 = (now.toordinal() * len(_AI_TANNIN_HOURS) + hour) % len(order)
             order = order[k0:] + order[:k0]
@@ -10460,15 +10524,19 @@ def _ai_tannin_run(*, hour: Optional[int] = None, full: Optional[bool] = None, s
         run = {"key": key, "at": _utc_naive_iso(), "mode": cfg["mode"], "source": source, "full": full, "looked": looked,
                "errors": errors, "items": items}
         n_auto = n_hold = 0
-        if cfg["mode"] == "live" and _ai_tannin_send_ok():   # 夜は届けない (✔ 待ちのまま残る)
+        live_now = cfg["mode"] == "live" and _ai_tannin_send_ok()   # 夜は届けない (✔ 待ちのまま残る)
+        for it in items:
+            # 止める理由は、確認モード・夜の回でも計算して残す (塾長が ✔ する前に理由が見える・2026-12-17)
+            try:
+                hold = _ai_tannin_hold_reasons(it, _ai_tannin_state(int(it["sid"])))
+            except Exception as e:
+                hold = [f"点検できなかった ({type(e).__name__})"]
+            if hold:
+                it["hold"] = hold
+                n_hold += 1
+        if live_now:
             for it in items:
-                try:
-                    hold = _ai_tannin_hold_reasons(it, _ai_tannin_state(int(it["sid"])))
-                except Exception as e:
-                    hold = [f"点検できなかった ({type(e).__name__})"]
-                if hold:   # 特別な判断が要る → 塾長の ✔ を待つ (2026-12-17)
-                    it["hold"] = hold
-                    n_hold += 1
+                if it.get("hold"):   # 特別な判断が要る → 塾長の ✔ を待つ (2026-12-17)
                     continue
                 it["result"] = _ai_tannin_execute(it)
                 it["status"] = "done"
@@ -10619,6 +10687,8 @@ def admin_ai_tannin_post(payload: dict, authorization: Optional[str] = Header(No
             if not isinstance(run, dict):
                 continue
             for i, it in enumerate(run.get("items") or []):
+                if it.get("status") != "proposed":   # 届けた・送らないと決めた提案は、いまの状態では正しく試せない (送ったこと自体が「続けて」になる)
+                    continue
                 sid = int(it.get("sid") or 0)
                 if sid not in cache:
                     cache[sid] = _ai_tannin_state(sid)
