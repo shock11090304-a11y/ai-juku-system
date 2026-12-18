@@ -274,6 +274,8 @@
   <script src="hw-sheet.js?v=20261018b-hw-sheet"></script>
   <!-- 💾 単元ドリルの解答の途中保存 (2026-10-18。mypage.html と共通)。変えたら両方の ?v= を上げる -->
   <script src="gd-draft.js?v=20261018a-gd-draft"></script>
+  <!-- 📎 写真を縮めて Railway に直接送る (2026-12-18 写真が送れない件) -->
+  <script src="msg-attach.js?v=20261218a-photo-send"></script>
   <script>
   (function () {
     const BACKEND_URL = (window.location.hostname === 'localhost' && window.location.port === '8090')
@@ -1993,7 +1995,8 @@
         + '<label>件名（任意）</label><input id="msgSubject" type="text" placeholder="例: 数学の宿題について">'
         + '<label>本文</label><textarea id="msgBody" style="min-height:70px;" placeholder="質問や連絡を書いてください"></textarea>'
         // 📎 写真・PDF の添付 (2026-12-03 動画の質問・10MB まで。ノートの写真で質問できる)
-        + '<label>写真・PDF（任意・10MBまで）</label><input id="msgFile" type="file" accept="image/jpeg,image/png,image/heic,image/webp,image/gif,application/pdf,.heic,.jpg,.jpeg,.png,.webp,.gif,.pdf">'
+        + '<label>写真・PDF（任意・1回に1枚。2枚以上は1枚ずつ続けて送ってください）</label><input id="msgFile" type="file" accept="image/*,application/pdf,.pdf">'
+        + '<div id="msgSendStatus" class="card-meta" style="min-height:1.2em;"></div>'
         + '<div class="row-actions"><button class="btn btn-primary" id="msgSendBtn">送信</button></div></div>';
       var list = msgs.length ? msgs.map(function (m) {
         var out = m.direction === 'out';
@@ -2102,30 +2105,66 @@
     }
     async function sendMessage() {
       var btn = document.getElementById('msgSendBtn');
+      if (btn.disabled) return;   // 二重送信防止
       var subject = (document.getElementById('msgSubject').value || '').trim();
       var bodyTxt = (document.getElementById('msgBody').value || '').trim();
       var fileEl = document.getElementById('msgFile');
       var file = fileEl && fileEl.files && fileEl.files[0];
-      if (!bodyTxt) { toast('本文を入力してください', true); return; }
-      if (file && file.size > 10 * 1024 * 1024) { toast('写真・PDF は 10MB までです', true); return; }
-      var fileMime = file ? msgFileMime(file) : '';
-      if (file && !fileMime) { toast('付けられるのは写真 (JPEG・PNG・HEIC・WebP・GIF) と PDF だけです', true); return; }
+      var st = document.getElementById('msgSendStatus');
+      function setSt(t, isErr) { if (st) { st.textContent = t || ''; st.style.color = isErr ? '#fca5a5' : ''; } }
+      if (!bodyTxt && file) bodyTxt = '（写真・ファイルを送ります）';   // 2枚目以降は本文なしで送れるように
+      if (!bodyTxt) { setSt('本文を入力してください', true); toast('本文を入力してください', true); return; }
+      var MA = window.AJMsgAttach;
+      if (file && !MA) {
+        // msg-attach.js が読めない端末: 前の作り (縮めずにそのまま) で送る
+        if (file.size > 10 * 1024 * 1024) { toast('写真・PDF は 10MB までです', true); return; }
+        if (!msgFileMime(file)) { toast('付けられるのは写真 (JPEG・PNG・HEIC・WebP・GIF) と PDF だけです', true); return; }
+      }
       btn.disabled = true; var orig = btn.textContent; btn.textContent = '送信中…';
+      setSt('');
       try {
         var payload = { subject: subject, body: bodyTxt };
         if (msgVideoTitle) payload.video_title = msgVideoTitle;
-        if (file) {
-          payload.attachment_filename = file.name || 'photo';
-          payload.attachment_mime = fileMime;
-          payload.attachment_data_b64 = await readFileB64(file);
+        if (file && MA) {
+          // 📎 写真は長辺 1600px の JPEG に縮める (答案の字が読める大きさ)。PDF はそのまま
+          // 送り先を先に決める (Railway 直に届かず Vercel の中継で送るときは、写真をもっと小さくする)
+          var viaRelay = (await MA.pickBase(BACKEND_URL)) === BACKEND_URL;
+          var att = await MA.prepare(file, {
+            viaRelay: viaRelay,
+            allowed: MSG_FILE_MIMES,
+            unsupportedText: '付けられるのは写真と PDF だけです。',
+            onStatus: function (t) { setSt(t); }
+          });
+          payload.attachment_filename = att.filename;
+          payload.attachment_mime = att.mime;
+          payload.attachment_data_b64 = att.data_b64;
+          setSt('送信中…');
+          // Vercel の中継は大きな本文を通せない (1〜1.5MB で 502) → 添付つきは Railway に直接送る
+          var stopSlow = MA.slowNotice(function (t) { setSt(t); });
+          try { await MA.postJson('/api/student/messages/send', payload, { token: token(), sameOrigin: BACKEND_URL }); }
+          finally { stopSlow(); }
+        } else {
+          if (file) {
+            payload.attachment_filename = file.name || 'photo';
+            payload.attachment_mime = msgFileMime(file);
+            payload.attachment_data_b64 = await readFileB64(file);
+          }
+          await api('/api/student/messages/send', { method: 'POST', body: JSON.stringify(payload) });
         }
-        await api('/api/student/messages/send', { method: 'POST', body: JSON.stringify(payload) });
         document.getElementById('msgSubject').value = ''; document.getElementById('msgBody').value = '';
         if (fileEl) fileEl.value = '';
         msgVideoTitle = '';
+        setSt('');
         toast('送信しました');
-        msgLoaded = false; await loadMessages();
-      } catch (e) { toast(e.message || '送信に失敗しました', true); }
+        // 届いた後の一覧の読み直しが失敗しても「送れなかった」とは出さない (送り直して二重にしない)
+        msgLoaded = false; try { await loadMessages(); } catch (_) {}
+        var st2 = document.getElementById('msgSendStatus');   // 一覧の読み直しで送信欄は描き直される
+        if (st2) { st2.style.color = '#86efac'; st2.textContent = file ? '✅ 塾長に届きました。2枚目があれば、続けて写真を選んで送れます。' : '✅ 塾長に届きました。'; }
+      } catch (e) {
+        var t = MA ? MA.errorText(e) : (e.message || '送信に失敗しました');
+        setSt('❌ ' + t, true);   // トーストはすぐ消えるので、ボタンの上にも残す
+        toast(t, true);
+      }
       finally { btn.disabled = false; btn.textContent = orig; }
     }
     async function downloadMsgAttachment(btn) {

@@ -1344,8 +1344,8 @@
         <input id="msgComposeSubject" type="text" maxlength="200" placeholder="件名 (例: 数学の宿題について質問)" style="width:100%; padding:0.6rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff; margin-bottom:0.5rem; box-sizing:border-box;">
         <textarea id="msgComposeBody" rows="5" maxlength="5000" placeholder="本文を入力 (5000 文字まで)" style="width:100%; padding:0.6rem; background:rgba(0,0,0,0.4); border:1px solid rgba(255,255,255,0.15); border-radius:8px; color:#fff; margin-bottom:0.5rem; box-sizing:border-box; font-family:inherit;"></textarea>
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.5rem;">
-          <div style="font-size:0.8rem; color:#a1a1aa;">📎 添付 (任意・10MB まで・PDF/画像/Word/Excel/PPT/text)</div>
-          <input id="msgComposeFile" type="file" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv" style="font-size:0.85rem; color:#cbd5e1;">
+          <div style="font-size:0.8rem; color:#a1a1aa;">📎 添付 (任意・1回に1枚・写真は送るときに小さくします・PDF などは10MB まで)</div>
+          <input id="msgComposeFile" type="file" title="1回に1枚。2枚以上は1枚ずつ続けて送ってください" accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv" style="font-size:0.85rem; color:#cbd5e1;">
         </div>
         <div id="msgComposeFileName" style="font-size:0.78rem; color:#86efac; margin-bottom:0.5rem; min-height:1em;"></div>
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
@@ -1524,7 +1524,8 @@
   <script src="hw-sheet.js?v=20261018b-hw-sheet"></script>
   <!-- 💾 単元ドリルの解答の途中保存 (2026-10-18。class.html と共通)。mypage.js より前に読む。変えたら両方の ?v= を上げる -->
   <script src="gd-draft.js?v=20261018a-gd-draft"></script>
-  <script src="mypage.js?v=20261203b-msg-math-fix"></script>
+  <script src="msg-attach.js?v=20261218a-photo-send"></script>
+  <script src="mypage.js?v=20261218a-photo-send"></script>
   <script>
     // 🌱 AI学習アプリの会員で学年が分からない人に学年を聞く (#lightGradePrompt)。保存はサーバの PATCH /api/student/profile
     //   (本人だけ)。保存するとサーバが最初のドリルを用意する → 少し待って宿題 (ドリル) の一覧を読み直す。

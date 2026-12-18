@@ -2725,6 +2725,20 @@ function _initComposeUI() {
     fileInput.addEventListener('change', (e) => {
       const f = e.target.files && e.target.files[0];
       if (!f) { fileNameLabel.textContent = ''; return; }
+      // 📎 写真は送るときに縮める (msg-attach.js) ので 10MB を超えても受ける。PDF などは 10MB まで
+      const _MA = window.AJMsgAttach;
+      const _isPhoto = !!(_MA && String(_MA.guessMime(f)).indexOf('image/') === 0 && _MA.guessMime(f) !== 'image/gif');
+      if (_isPhoto) {
+        if (f.size > _MA.RAW_IMAGE_MAX_BYTES) {
+          fileNameLabel.textContent = `❌ 写真が大きすぎます (${(f.size/1024/1024).toFixed(1)} MB)。スクリーンショットにして送ってください`;
+          fileNameLabel.style.color = '#fca5a5';
+          fileInput.value = '';
+          return;
+        }
+        fileNameLabel.textContent = `📎 ${f.name} (送るときに小さくします)`;
+        fileNameLabel.style.color = '#86efac';
+        return;
+      }
       if (f.size > 10 * 1024 * 1024) {
         fileNameLabel.textContent = `❌ ファイルが大きすぎます (${(f.size/1024/1024).toFixed(1)} MB / 上限 10 MB)`;
         fileNameLabel.style.color = '#fca5a5';
@@ -2753,16 +2767,21 @@ function _resetComposeForm() {
 
 async function _submitComposeMessage() {
   const subject = (document.getElementById('msgComposeSubject').value || '').trim();
-  const body = (document.getElementById('msgComposeBody').value || '').trim();
+  let body = (document.getElementById('msgComposeBody').value || '').trim();
   const fileInput = document.getElementById('msgComposeFile');
   const file = fileInput && fileInput.files && fileInput.files[0];
+  if (!body && file) body = '（写真・ファイルを送ります）';   // 2枚目以降は本文なしで送れるように
   const submitBtn = document.getElementById('msgComposeSubmit');
   const status = document.getElementById('msgComposeStatus');
+  if (submitBtn.disabled) return;  // 二重送信防止
   if (!body) {
     status.innerHTML = '<span style="color:#fca5a5;">本文を入力してください</span>';
     return;
   }
-  if (file && file.size > 10 * 1024 * 1024) {
+  // 📎 2026-12-18 写真が送れない件: 写真は縮めて JPEG にし、添付つきは Railway に直接送る (msg-attach.js の冒頭に経緯)。
+  //   msg-attach.js が読めない端末だけ、前の作り (そのまま base64・10MB まで) で送る。
+  const MA = window.AJMsgAttach;
+  if (file && !MA && file.size > 10 * 1024 * 1024) {
     status.innerHTML = '<span style="color:#fca5a5;">添付ファイルは 10 MB まで</span>';
     return;
   }
@@ -2773,41 +2792,62 @@ async function _submitComposeMessage() {
   const payload = { subject: subject || undefined, body };
   if (file) {
     try {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error('ファイル読込失敗'));
-        reader.readAsDataURL(file);
-      });
-      const b64 = String(dataUrl).split(',')[1] || '';
-      payload.attachment_filename = file.name;
-      payload.attachment_mime = file.type || 'application/octet-stream';
-      payload.attachment_data_b64 = b64;
+      if (MA) {
+        // 送り先を先に決める (Railway 直に届かず Vercel の中継で送るときは、写真をもっと小さくする)
+        const viaRelay = (await _slPickLongBase()) === SL_API_BASE;
+        const att = await MA.prepare(file, {
+          viaRelay,
+          onStatus: (t) => { status.innerHTML = `<span style="color:#a1a1aa;">${escapeHtml(t)}</span>`; },
+        });
+        payload.attachment_filename = att.filename;
+        payload.attachment_mime = att.mime;
+        payload.attachment_data_b64 = att.data_b64;
+        status.innerHTML = '<span style="color:#a1a1aa;">送信中...</span>';
+      } else {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('ファイル読込失敗'));
+          reader.readAsDataURL(file);
+        });
+        payload.attachment_filename = file.name;
+        payload.attachment_mime = file.type || 'application/octet-stream';
+        payload.attachment_data_b64 = String(dataUrl).split(',')[1] || '';
+      }
     } catch (e) {
-      status.innerHTML = `<span style="color:#fca5a5;">ファイル読込失敗: ${escapeHtml(e.message || '')}</span>`;
+      const t = MA ? MA.errorText(e) : ('ファイル読込失敗: ' + (e.message || ''));
+      status.innerHTML = `<span style="color:#fca5a5;">❌ ${escapeHtml(t)}</span>`;
       submitBtn.disabled = false; submitBtn.textContent = orig; return;
     }
   }
+  let r;
+  const stopSlow = (file && MA && MA.slowNotice) ? MA.slowNotice((t) => { status.innerHTML = `<span style="color:#a1a1aa;">${escapeHtml(t)}</span>`; }) : () => {};
   try {
-    const r = await slApiFetch('/api/student/messages/send', {
+    // 添付つきは Vercel の中継を通さない (大きな本文は 1〜1.5MB で 502 になる) → longApi で Railway に直接
+    r = await slApiFetch('/api/student/messages/send', Object.assign({
       method: 'POST',
       body: JSON.stringify(payload),
-    });
-    status.innerHTML = `<span style="color:#86efac;">✅ ${escapeHtml(r.info || '送信完了')}</span>`;
-    _resetComposeForm();
-    // フォームを閉じて受信箱を再読込
-    setTimeout(() => {
-      document.getElementById('msgComposeForm').style.display = 'none';
-      const cb = document.getElementById('msgComposeBtn');
-      if (cb) cb.style.display = '';
-      loadMyMessages();
-    }, 1200);
+    }, file ? { longApi: true, timeoutMs: 120000 } : {}));
+    stopSlow();
   } catch (e) {
-    status.innerHTML = `<span style="color:#fca5a5;">❌ 送信失敗: ${escapeHtml(e.message || '')}</span>`;
-  } finally {
+    stopSlow();
+    const t = MA ? MA.errorText(e) : ('送信失敗: ' + (e.message || ''));
+    status.innerHTML = `<span style="color:#fca5a5;">❌ ${escapeHtml(t)}</span>`;
     submitBtn.disabled = false;
     submitBtn.textContent = orig;
+    return;
   }
+  _resetComposeForm();   // ★先に空にする (後だと届いた表示まで消える)
+  status.innerHTML = `<span style="color:#86efac;">✅ ${escapeHtml((r && r.info) || '送信完了')}${file ? ' 2枚目があれば、もう一度「塾長にメッセージ送信」から送れます。' : ''}</span>`;
+  submitBtn.disabled = false;
+  submitBtn.textContent = orig;
+  // フォームを閉じて受信箱を再読込
+  setTimeout(() => {
+    document.getElementById('msgComposeForm').style.display = 'none';
+    const cb = document.getElementById('msgComposeBtn');
+    if (cb) cb.style.display = '';
+    loadMyMessages();
+  }, 1200);
 }
 
 async function refreshUnreadBadge() {

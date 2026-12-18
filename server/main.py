@@ -59829,7 +59829,9 @@ def get_my_messages(authorization: Optional[str] = Header(None), limit: int = 50
 def student_send_message(payload: StudentMessageSendRequest, request: Request, authorization: Optional[str] = Header(None)):
     """生徒 → 塾長 メッセージ送信。国公立難関大学コース 本クラス受講生限定。
     in-app メッセージとして塾長宛に保存 + 塾長 email にも通知。"""
-    _check_rate_limit_ip(request, bucket="student_msg_send", limit=10, window=300)
+    # 🧑‍🎓 2026-12-18: IP 単位だと Vercel の中継を通る送信が全生徒で 1 つの枠 (出口の IP) を分け合い、
+    #   無関係の生徒に 429 が出うる → 生徒 ID ごと (トークンが無ければ IP) に数える
+    _check_rate_limit_caller(request, authorization, bucket="student_msg_send", limit=10, window=300)
     student = _get_current_student(authorization)
     if not student:
         raise HTTPException(status_code=401, detail="Unauthorized")
