@@ -60555,6 +60555,8 @@ _TIMETABLE_CLASSES = [
 #     再生リスト名からの自動割り当て (class_recording_assign.slot_of) は曜日+限で読むので、アーカイブ専用クラスは対象外 (手で登録)。
 #   label の写しは ceo.html (CLS_TIMETABLE の archive 行) と juku-register.html (ARCHIVE_CLASSES)。check_timetable_sync.py が照合する。
 _ARCHIVE_CLASSES = [
+    {"label": "アーカイブ 早慶", "archive": True},        # 2026-12-19 追加 (対策クラス【早慶】)
+    {"label": "アーカイブ GMARCH", "archive": True},      # 2026-12-19 追加 (対策クラス【GMARCH】)
     {"label": "アーカイブ 関関同立", "archive": True},
     {"label": "アーカイブ 旧帝大・神戸大", "archive": True},
     {"label": "アーカイブ 人気国公立", "archive": True},
@@ -72805,6 +72807,8 @@ _CLASS_HW_ROUTINE_MAP = {
     "日曜 高校国語": {"kind": "none"},
     # 🎬 アーカイブ専用クラス: 毎朝の自動宿題は出さない (コマが無く、宿題は塾長が「クラスに宿題を出す」で手で出す)。
     #   hold = 「まだ出さない」(早慶・GMARCH と同じ)。毎朝の実行は _TIMETABLE_CLASSES しか回さないのでどのみち対象外。
+    "アーカイブ 早慶": {"kind": "hold"},
+    "アーカイブ GMARCH": {"kind": "hold"},
     "アーカイブ 関関同立": {"kind": "hold"},
     "アーカイブ 旧帝大・神戸大": {"kind": "hold"},
     "アーカイブ 人気国公立": {"kind": "hold"},

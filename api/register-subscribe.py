@@ -105,7 +105,10 @@ COURSES = {
     "gmarch":        {"name": "GMARCH",     "price": 12500, "label": "GMARCHコース（大学別演習）"},
     "soukei":        {"name": "早慶クラス",     "price": 12500, "label": "早慶クラス（大学別演習）"},
     # 2026-11-17 塾長決定: アーカイブ専用の大学別クラス (塾生専用・英語 毎週2本)。
-    # 2026-12-17 塾長決定: 志望大学・学部別 対策クラスの4つ (archive-*) は月21,500円・英語以外の受験科目 (2科目まで) の対策付き・第1期 各5名限定 (CAPACITY_*)。早慶・GMARCH (ライブ) は 12,500円のまま
+    # 2026-12-17 塾長決定 (12-19 から早慶・GMARCH を足して6つ): 志望大学・学部別 対策クラス (archive-*) は月21,500円・英語以外の受験科目 (2科目まで) の対策付き・第1期 各5名限定 (CAPACITY_*)。早慶・GMARCH (ライブ) は 12,500円のまま
+    # 2026-12-19: 早慶・GMARCH にも同じ形の対策クラス (動画講座・一人ひとりに合わせる) を足す。ライブ/集団の gmarch・soukei (12,500円) とは別
+    "archive-soukei":    {"name": "志望大学・学部別 対策クラス【早慶】",               "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【早慶】（動画配信）"},
+    "archive-gmarch":    {"name": "志望大学・学部別 対策クラス【GMARCH】",             "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【GMARCH】（動画配信）"},
     "archive-kankan":    {"name": "志望大学・学部別 対策クラス【関関同立】",           "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【関関同立】（動画配信）"},
     "archive-kyutei": {"name": "志望大学・学部別 対策クラス【旧帝大・神戸大】",       "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【旧帝大・神戸大】（動画配信）"},
     "archive-ninki": {"name": "志望大学・学部別 対策クラス【人気国公立】",           "price": 21500, "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【人気国公立】（動画配信）"},
@@ -179,7 +182,8 @@ SAPURI_INCLUDED_COURSES = {"kokuritsu"}
 # (cap:hold:{id}・決済画面の期限 CAPACITY_HOLD_SEC まで)。退塾で cap:{id} から抜けても枠は戻さない (第1期の枠は増やさない)。
 # KV (Upstash) が読めないときは、限定クラスの申込を止める (6人目を通さないため)。いまの受講者 (CAPACITY_START より前) は数えない。
 # api/stripe-webhook.py の CAPACITY_COURSES / CAPACITY_START と同じ値にすること。
-CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5}
+CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5,
+                    "archive-soukei": 5, "archive-gmarch": 5}  # 早慶・GMARCH は 2026-12-19 追加
 CAPACITY_START = 1797433200          # 2026-12-17 00:00 JST
 CAPACITY_CHECKOUT_SEC = 1800 + 600    # 決済画面の期限 40 分 (Stripe は作成から 30 分以上が必要。顧客の照会で遅れても下回らない余裕)
 CAPACITY_HOLD_SEC = CAPACITY_CHECKOUT_SEC + 3600  # 枠を押さえておく時間 (決済画面の期限＋webhook の遅れの余裕 1 時間)

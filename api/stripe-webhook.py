@@ -932,7 +932,8 @@ def _registration_replay(reg_id, session_id):
 # ─────────────── 第1期の定員 (2026-12-17 塾長決定) ───────────────
 # api/register-subscribe.py の CAPACITY_COURSES / CAPACITY_START と同じ値にすること (scripts/health_check/test_class_capacity.py が照合)。
 # 決済が完了した申込を cap:{id} に入れる (退塾しても抜かない＝第1期の枠は増やさない)。決済画面の途中の印 cap:hold:{id} は外す。
-CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5}
+CAPACITY_COURSES = {"archive-kankan": 5, "archive-kyutei": 5, "archive-ninki": 5, "archive-chuken": 5,
+                    "archive-soukei": 5, "archive-gmarch": 5}  # 早慶・GMARCH は 2026-12-19 追加
 CAPACITY_START = 1797433200          # 2026-12-17 00:00 JST
 
 

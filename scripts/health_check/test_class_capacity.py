@@ -84,8 +84,10 @@ T0 = rs.CAPACITY_START + 3600
 
 check("2つのファイルで対象のクラスが同じ", rs.CAPACITY_COURSES, wh.CAPACITY_COURSES)
 check("2つのファイルで数え始めが同じ", rs.CAPACITY_START, wh.CAPACITY_START)
-check("対象は対策クラスの4つ・各5名", rs.CAPACITY_COURSES,
-      {c: 5 for c in ["archive-kankan", "archive-kyutei", "archive-ninki", "archive-chuken"]})
+check("対象は対策クラスの6つ・各5名", rs.CAPACITY_COURSES,
+      {c: 5 for c in ["archive-kankan", "archive-kyutei", "archive-ninki", "archive-chuken", "archive-soukei", "archive-gmarch"]})
+check("対策クラス【早慶】【GMARCH】は21,500円・対策クラスのまとまり", [(rs.COURSES[c]["price"], rs.COURSES[c]["group"], rs.COURSES[c]["addPrice"]) for c in ("archive-soukei", "archive-gmarch")], [(21500, "taisaku", 6000)] * 2)
+check("対策クラス【早慶】の申込は定員の枠を押さえて通る", rs._capacity_reserve(["archive-soukei"], "s-first", T0)[0], True)
 check("早慶・GMARCH（ライブ）は定員の対象外", rs._capacity_reserve(["gmarch", "soukei"], "r00", T0), (True, [], False))
 check("早慶・GMARCH（ライブ）は12,500円のまま", (rs.COURSES["gmarch"]["price"], rs.COURSES["soukei"]["price"]), (12500, 12500))
 check("限定でないクラスは枠を見ない", rs._capacity_reserve(["grammar-1"], "r0", T0), (True, [], False))

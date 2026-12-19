@@ -10,6 +10,8 @@
     { "id": "kanri-monitor","name": "学習管理モニター",     "price": 16500, "tier": "high" },
     { "id": "gmarch",       "name": "GMARCH",         "price": 12500, "tier": "mid", "label": "GMARCHコース（大学別演習）" },
     { "id": "soukei",       "name": "早慶クラス",         "price": 12500, "tier": "mid", "label": "早慶クラス（大学別演習）" },
+    { "id": "archive-soukei",    "name": "志望大学・学部別 対策クラス【早慶】",               "price": 21500, "tier": "mid", "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【早慶】（動画配信）" },
+    { "id": "archive-gmarch",    "name": "志望大学・学部別 対策クラス【GMARCH】",             "price": 21500, "tier": "mid", "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【GMARCH】（動画配信）" },
     { "id": "archive-kankan",    "name": "志望大学・学部別 対策クラス【関関同立】",           "price": 21500, "tier": "mid", "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【関関同立】（動画配信）" },
     { "id": "archive-kyutei", "name": "志望大学・学部別 対策クラス【旧帝大・神戸大】",       "price": 21500, "tier": "mid", "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【旧帝大・神戸大】（動画配信）" },
     { "id": "archive-ninki", "name": "志望大学・学部別 対策クラス【人気国公立】",           "price": 21500, "tier": "mid", "group": "taisaku", "addPrice": 6000, "label": "志望大学・学部別 対策クラス【人気国公立】（動画配信）" },
