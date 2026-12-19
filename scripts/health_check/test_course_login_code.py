@@ -54,7 +54,7 @@ def main():
     print("🔑 視聴ページ 短いリンクとログインコード 回帰テスト")
 
     STRIPE = {e: {"courses": ["bunpo"], "customer_id": f"cus_{i}", "name": ""}
-              for i, e in enumerate(["a@example.invalid", "b@example.invalid", "c@example.invalid", "d@example.invalid"])}
+              for i, e in enumerate(["a@example.invalid", "b@example.invalid", "c@example.invalid", "d@example.invalid", "e@example.invalid"])}
     mod._course_fetch_from_stripe = lambda email, customer_id="": (dict(STRIPE[email], found=True) if email in STRIPE
                                                                    else {"courses": [], "customer_id": "", "name": "", "found": False})
     MAILS = []
@@ -66,7 +66,7 @@ def main():
         client.post("/api/course/login/request", json={"email": email})
         body = MAILS[-1]["body"] if MAILS else ""
         links = [l for l in body.splitlines() if "course-videos.html?t=" in l]
-        code = re.search(r"■ ログインコード：([0-9]{6})", body)
+        code = re.search(r"\nログインコード：([0-9]{6})（7 日間有効）", body)
         return body, (links[0].split("?t=", 1)[1].strip() if links else ""), (code.group(1) if code else ""), (links[0] if links else "")
 
     def verify(t):
@@ -80,7 +80,7 @@ def main():
     check("A1. リンクは ?t=<16字> で、行全体が 70 字以内", bool(re.fullmatch(r"[A-Za-z0-9_-]{16}", t)) and len(line) <= 70, line)
     check("A2. 6 桁のログインコードが書いてある", bool(code), body)
     check("A3. コードと一緒に入れるメールアドレスが書いてある・コードの入れ方の案内がある",
-          "a@example.invalid" in body and "メールのログインコードで入る" in body and "転送" in body, body)
+          "メールアドレス：a@example.invalid\n" in body and "ログインコードで入る" in body and "転送するか、上のメールアドレスとログインコードを伝えて" in body, body)
 
     # ---- B. 短いリンク ----
     v1, v2 = verify(t), verify(t)
@@ -115,6 +115,7 @@ def main():
     zen = cb.translate(str.maketrans("0123456789", "０１２３４５６７８９"))
     v = by_code(" B@Example.invalid ", zen[:3] + " - " + zen[3:])
     check("D2. メールの大文字・空白、全角数字・区切りも受ける", v.status_code == 200, v.text)
+    check("D2b. コードで入ると、そのメールの短いリンクも返す (保存できない端末の再読み込み用)", v.json().get("link") == tb, (v.json().get("link"), tb))
     wrong = str((int(cb) + 1) % 10**6).zfill(6)
     w, nob = by_code("b@example.invalid", wrong), by_code("nobody@example.invalid", cb)
     check("D3. まちがい・知らないメールは同じ 401", w.status_code == 401 and nob.status_code == 401 and w.json()["detail"] == nob.json()["detail"], (w.text, nob.text))
@@ -139,12 +140,43 @@ def main():
     check("E2. 1 通目のリンクは期限まで使える・4 通目のコードは使える",
           verify(first_t).status_code == 200 and by_code("d@example.invalid", olds[3][2]).status_code == 200)
 
+    # ---- E2b. お知らせメールが続いても、ログインのメールのコードは切れない ----
+    _, _, cd_login, _ = ask("d@example.invalid")
+    mid_d = mod._course_member_by_email("d@example.invalid")["id"]
+    for _ in range(5):
+        mod._course_login_how(mid_d)
+    check("E2b. お知らせメールが 5 通続いても、ログインのメールのコードで入れる", by_code("d@example.invalid", cd_login).status_code == 200)
+
+    # ---- E3. まちがいの上限は受講者ごとに 24 時間で 10 回 (新しいメールを送らせても戻らない・DB) ----
+    _rl = mod._check_rate_limit_value
+    mod._check_rate_limit_value = lambda *a, **k: None   # メモリの上限 (10 分に 10 回) を外して、DB の上限だけを見る
+    try:
+        _, _, ce, _ = ask("e@example.invalid")
+        ok_e = by_code("e@example.invalid", ce)
+        conn = mod.db(); c = conn.cursor(); c.execute("SELECT COUNT(*) AS n FROM course_login_code_tries WHERE member_id = (SELECT id FROM course_members WHERE email = ?)", ("e@example.invalid",))
+        n_after_ok = c.fetchone()["n"]; conn.close()
+        check("E3. 当たった回は数に残らない", ok_e.status_code == 200 and n_after_ok == 0, (ok_e.text, n_after_ok))
+        we = str((int(ce) + 3) % 10**6).zfill(6)
+        codes = []
+        for i in range(10):
+            if i % 4 == 0:
+                _, _, ce, _ = ask("e@example.invalid")   # 攻撃者がリンクを送らせて新しい行を作っても
+                we = str((int(ce) + 3) % 10**6).zfill(6)
+            codes.append(by_code("e@example.invalid", we).status_code)
+        _, _, ce2, _ = ask("e@example.invalid")
+        lk = by_code("e@example.invalid", ce2)
+        check("E4. 10 回まちがえたら、新しいメールの正しいコードでも 429 (最長 24 時間)", codes == [401] * 10 and lk.status_code == 429 and "最長 24 時間" in lk.json()["detail"], (codes, lk.text))
+        _, te, _, _ = ask("e@example.invalid")
+        check("E5. 止まってもリンクでは入れる", verify(te).status_code == 200)
+    finally:
+        mod._check_rate_limit_value = _rl
+
     # ---- F. お知らせメール ----
     how = mod._course_login_how(mid)
-    m = re.search(r"\?t=([A-Za-z0-9_-]+)\n（ログインコード：([0-9]{6})", how)
-    check("F1. お知らせの「視聴はこちら」も短いリンク＋コード", bool(m) and len(m.group(1)) == 16, how)
+    m = re.search(r"\?t=([A-Za-z0-9_-]+)\n・リンクが開けないとき：.*メールアドレス（([^）]+)）とログインコード ([0-9]{6})", how)
+    check("F1. お知らせの「視聴はこちら」も短いリンク＋コード＋入れるメールアドレス", bool(m) and len(m.group(1)) == 16 and m.group(2) == "a@example.invalid", how)
     if m:
-        check("F2. そのリンクとコードで入れる", verify(m.group(1)).status_code == 200 and by_code("a@example.invalid", m.group(2)).status_code == 200)
+        check("F2. そのリンクとコードで入れる", verify(m.group(1)).status_code == 200 and by_code("a@example.invalid", m.group(3)).status_code == 200)
     conn = mod.db(); c = conn.cursor(); c.execute("ALTER TABLE course_login_links RENAME TO course_login_links_x"); conn.commit(); conn.close()
     try:
         fb = mod._course_new_login(mid)
@@ -166,6 +198,7 @@ def main():
 
     # ---- H. 視聴ページ ----
     page = open(os.path.join(REPO, "course-videos.html"), encoding="utf-8").read()
+    check("H0. 転送されたメールなら保護者のアドレスを入れる、と書いてある", "転送した方（保護者の方）のアドレス" in page)
     check("H1. コードで入る欄があり /api/course/login/code を呼ぶ", 'id="codeForm"' in page and "/api/course/login/code" in page and 'autocomplete="one-time-code"' in page)
     check("H2. 保存できない端末はメモリに持ち、案内を出す", "memToken" in page and 'id="storageNote"' in page and "return localStorage.getItem(TOKEN_KEY) === tok" in page)
     check("H3. 途中で切れたリンク (?t= が空・短い) の案内がある", "params.has('t') && t.length < 16" in page and "途中で切れている" in page)

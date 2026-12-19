@@ -2256,10 +2256,19 @@ def init_db():
         code_hash TEXT NOT NULL,
         expires_ts INTEGER NOT NULL,
         code_fails INTEGER DEFAULT 0,
+        kind TEXT DEFAULT 'login',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_course_login_links_link ON course_login_links(link_id);
     CREATE INDEX IF NOT EXISTS idx_course_login_links_member ON course_login_links(member_id, expires_ts);
+    -- コードで入ろうとした回数 (受講者ごと)。新しいメールを送らせても戻らない、まちがいの上限 (24 時間に 10 回) に使う。
+    --   照合の前に 1 行足してから数えるので、同時に送っても上限を超えない。当たったらその行は消す。
+    CREATE TABLE IF NOT EXISTS course_login_code_tries (
+        id {pk},
+        member_id INTEGER NOT NULL,
+        created_ts INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_course_login_code_tries ON course_login_code_tries(member_id, created_ts);
     -- ❄️ 冬期講習2026 (単発の買い切り・/api/winter/checkout の Checkout) の購入記録。1 決済 = 1 行。
     --   item_keys は視聴できる講座 (セットは中身の講座に展開済み)。視聴ページ (course_members と同じ身元) の入室判定に使う。
     --   status: paid / refunded (返金は塾長が CEO の API で切り替える)。student_id 列なし (_ORPHAN_SWEEP_TABLES 対象外)。
@@ -62319,16 +62328,20 @@ def _course_notify_video(video: dict, resend_all: bool = False) -> dict:
     return {"queued": len(targets), "recipients": len(targets), "background": True}
 
 
+COURSE_LINK_CUT_MSG = ("リンクが途中で切れているようです（メールを転送したときなどに起こります）。塾からのメールに書いてある 6 けたの「ログインコード」を、"
+                       "このページの下のほうの「ログインコードで入る」に入れてください。")
 _COURSE_LINK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
 COURSE_CODE_MAX_FAILS = 5        # 1 行のコードはこの回数まちがえたら使えない (リンクは使える)
-COURSE_CODE_KEEP = 3             # 受講者ごとに、コードで入れる行は新しい 3 つまで (総当たりで当たる確率を増やさない)
+COURSE_CODE_KEEP = {"login": 3, "notice": 10}   # コードで入れる行の数 (種類ごと)。login はだれでも送らせられるので 3 つまで (総当たりで当たる確率を増やさない)。
+                                                 # notice (動画のお知らせ) は塾が送るものだけなので 10 まで (お知らせが続いても、転送したログインのメールのコードが切れない)
+COURSE_CODE_DAY_TRIES = 10       # 受講者ごとに、コードのまちがいは 24 時間で 10 回まで (新しいメールを送らせても戻らない・DB に持つ)
 
 
 def _course_code_hash(link_id: str, code: str) -> str:
     return hmac.new(MAGIC_LINK_SECRET.encode(), f"coursecode.{link_id}.{code}".encode(), hashlib.sha256).hexdigest()
 
 
-def _course_new_login(member_id: int) -> dict:
+def _course_new_login(member_id: int, kind: str = "login") -> dict:
     """🔑 視聴ページのログインを 1 つ発行する (2026-12-19)。
     返り値: {"url": 短いリンク (約66字・?t=<16字>), "code": 6 桁のログインコード}。
     転送したメールで長いリンク (約174字) が途中で切れて開けなかった相談から、リンクを短くし、打てるコードも付ける。
@@ -62341,12 +62354,13 @@ def _course_new_login(member_id: int) -> dict:
         conn = db()
         try:
             c = conn.cursor()
-            c.execute("INSERT INTO course_login_links (member_id, link_id, code_hash, expires_ts, code_fails) VALUES (?, ?, ?, ?, 0)",
-                      (int(member_id), link_id, _course_code_hash(link_id, code), now + COURSE_MAGIC_TTL_SEC))
-            # コードで入れる行を新しい COURSE_CODE_KEEP 個に絞る (古い行はリンクとしては期限まで使える)
-            c.execute("SELECT id FROM course_login_links WHERE member_id = ? AND expires_ts > ? AND code_fails < ? ORDER BY id DESC",
-                      (int(member_id), now, COURSE_CODE_MAX_FAILS))
-            old = [r["id"] for r in c.fetchall()][COURSE_CODE_KEEP:]
+            kind = kind if kind in COURSE_CODE_KEEP else "login"
+            c.execute("INSERT INTO course_login_links (member_id, link_id, code_hash, expires_ts, code_fails, kind) VALUES (?, ?, ?, ?, 0, ?)",
+                      (int(member_id), link_id, _course_code_hash(link_id, code), now + COURSE_MAGIC_TTL_SEC, kind))
+            # コードで入れる行を、同じ種類の新しい COURSE_CODE_KEEP[kind] 個に絞る (古い行はリンクとしては期限まで使える)
+            c.execute("SELECT id FROM course_login_links WHERE member_id = ? AND kind = ? AND expires_ts > ? AND code_fails < ? ORDER BY id DESC",
+                      (int(member_id), kind, now, COURSE_CODE_MAX_FAILS))
+            old = [r["id"] for r in c.fetchall()][COURSE_CODE_KEEP[kind]:]
             for oid in old:
                 c.execute("UPDATE course_login_links SET code_fails = ? WHERE id = ?", (COURSE_CODE_MAX_FAILS, oid))
             # 期限を 30 日過ぎた行は消す (台帳を太らせない)
@@ -62362,11 +62376,13 @@ def _course_new_login(member_id: int) -> dict:
 
 
 def _course_login_how(member_id: int) -> str:
-    """お知らせメールの「視聴はこちら」の行 (短いリンク＋ログインコード)。"""
-    lg = _course_new_login(member_id)
+    """お知らせメールの「視聴はこちら」の行 (短いリンク＋ログインコード＋入れるメールアドレス)。"""
+    lg = _course_new_login(member_id, kind="notice")
     s = f"{lg['url']}\n"
     if lg.get("code"):
-        s += f"（ログインコード：{lg['code']}。リンクが開けないときは、視聴ページでメールアドレスとこのコードを入れると入れます）\n"
+        m = _course_member_by_id(member_id) or {}
+        s += (f"・リンクが開けないとき：視聴ページの「ログインコードで入る」に、メールアドレス（{m.get('email', '')}）と"
+              f"ログインコード {lg['code']}（7 日間有効）を入れてください。\n")
     return s
 
 
@@ -62404,29 +62420,60 @@ def _course_resolve_login(token: str) -> tuple:
     return None, "invalid"
 
 
-def _course_check_code(email: str, code: str) -> Optional[int]:
-    """メールアドレス＋6 桁のコード → 受講者 id。まちがえたら、その人の有効な行すべての code_fails を 1 足す。"""
+def _course_check_code(email: str, code: str) -> tuple:
+    """メールアドレス＋6 桁のコード → (受講者 id or None, 理由 ok / ng / locked)。
+    総当たり対策 (12-19 安全面の点検):
+    - 照合の前に course_login_code_tries へ 1 行足してから、24 時間の回数を数える (同時に送っても上限を超えない)。
+      10 回を超えたら照合しない (locked)。当たったらその行は消す (まちがいだけが数に残る)。新しいメールを送らせても戻らない。
+    - 加えて、行ごとに 5 回まちがえたらその行のコードは使えない (code_fails)。"""
     import time as _t
     now = int(_t.time())
     member = _course_member_by_email(email)
     if not member or not re.fullmatch(r"[0-9]{6}", code or ""):
-        return None
+        return None, "ng"
+    mid = int(member["id"])
     conn = db()
     try:
         c = conn.cursor()
+        c.execute("INSERT INTO course_login_code_tries (member_id, created_ts) VALUES (?, ?)", (mid, now))
+        conn.commit()
+        c.execute("SELECT COUNT(*) AS n FROM course_login_code_tries WHERE member_id = ? AND created_ts > ?", (mid, now - 86400))
+        n = int(c.fetchone()["n"])
+        if n > COURSE_CODE_DAY_TRIES:
+            return None, "locked"
         c.execute("SELECT id, link_id, code_hash FROM course_login_links WHERE member_id = ? AND expires_ts > ? AND code_fails < ?",
-                  (int(member["id"]), now, COURSE_CODE_MAX_FAILS))
+                  (mid, now, COURSE_CODE_MAX_FAILS))
         rows = c.fetchall()
         for r in rows:
             if hmac.compare_digest(r["code_hash"], _course_code_hash(r["link_id"], code)):
-                return int(member["id"])
+                c.execute("DELETE FROM course_login_code_tries WHERE id = (SELECT MAX(id) FROM course_login_code_tries WHERE member_id = ? AND created_ts = ?)",
+                          (mid, now))
+                conn.commit()
+                return mid, "ok"
         if rows:
             c.execute("UPDATE course_login_links SET code_fails = code_fails + 1 WHERE member_id = ? AND expires_ts > ? AND code_fails < ?",
-                      (int(member["id"]), now, COURSE_CODE_MAX_FAILS))
-            conn.commit()
-        return None
+                      (mid, now, COURSE_CODE_MAX_FAILS))
+        c.execute("DELETE FROM course_login_code_tries WHERE created_ts < ?", (now - 2 * 86400,))
+        conn.commit()
+        return None, "ng"
     finally:
         conn.close()
+
+
+def _course_link_for_code(member_id: int, code: str) -> str:
+    """コードが当たった行の link_id (短いリンクの t)。見つからなければ空。"""
+    import time as _t
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT link_id, code_hash FROM course_login_links WHERE member_id = ? AND expires_ts > ? ORDER BY id DESC",
+                  (int(member_id), int(_t.time())))
+        for r in c.fetchall():
+            if hmac.compare_digest(r["code_hash"], _course_code_hash(r["link_id"], code)):
+                return r["link_id"]
+    finally:
+        conn.close()
+    return ""
 
 
 def _course_send_login_link(member: dict, intro: str = "", subject: str = "") -> dict:
@@ -62436,13 +62483,15 @@ def _course_send_login_link(member: dict, intro: str = "", subject: str = "") ->
     lg = _course_new_login(member["id"])
     code_txt = ""
     if lg.get("code"):
-        code_txt = (f"■ ログインコード：{lg['code']}\n"
-                    f"リンクが開けないとき（転送したメールでリンクが途中で切れたときなど）は、視聴ページ（{_course_portal_url()}）の"
-                    f"「メールのログインコードで入る」に、メールアドレス（{member['email']}）とこのコードを入れてください（7 日間有効）。\n\n")
+        code_txt = (f"■ リンクが開けないとき（転送したメールでリンクが途中で切れたときなど）\n"
+                    f"視聴ページ：{_course_portal_url()}\n"
+                    f"メールアドレス：{member['email']}\n"
+                    f"ログインコード：{lg['code']}（7 日間有効）\n"
+                    f"視聴ページの「ログインコードで入る」に、上のメールアドレスとログインコードを入れてください。\n\n")
     body = "トリリオン英語塾です。\n\n" + ((intro + "\n\n") if intro else "") + (
         f"下のリンクを開くと、講座の視聴ページにログインできます（7 日間有効・同じリンクを何度でも使えます）。\n\n{lg['url']}\n\n"
         + code_txt +
-        f"開いた端末では、同じブラウザでは 30 日間そのまま開けます。生徒さんの端末でも開く場合は、このメールを転送してください（ログインコードを伝えるだけでも入れます）。\n\n"
+        f"開いた端末では、同じブラウザでは 30 日間そのまま開けます。生徒さんの端末で開く場合は、このメールを転送するか、上のメールアドレスとログインコードを伝えてください。\n\n"
         f"このメールに心当たりがない場合は、そのまま無視してください。\n\n"
         f"ご不明な点は 公式 LINE（{COURSE_LINE_URL}）またはメール（{COURSE_CONTACT_EMAIL}）までご連絡ください。\nトリリオン英語塾（Trillion English Academy）")
     return _course_send_email(member["email"], subject or "【トリリオン英語塾】視聴ページのログインリンク", body)
@@ -62618,8 +62667,8 @@ def course_login_verify(payload: CourseVerifyRequest, request: Request):
     if not member_id:
         log.info(f"[course] login verify failed: {why} (len={len((payload.token or '').strip())})")
         if why == "expired":
-            raise HTTPException(status_code=401, detail="このリンクは有効期限（7 日）が切れています。下の「ログインリンクを送る」で、新しいメールを受け取ってください。")
-        raise HTTPException(status_code=401, detail="リンクが途中で切れているか、正しくありません（メールを転送したときなどに起こります）。メールに書いてある 6 けたのログインコードを、下の「メールのログインコードで入る」に入れてください。")
+            raise HTTPException(status_code=401, detail="このリンクは有効期限（7 日）が切れています。このページの「ログインリンクを送る」に、お支払いのときのメールアドレス（保護者の方のアドレス）を入れると、そのアドレスに新しいメールが届きます。")
+        raise HTTPException(status_code=401, detail=COURSE_LINK_CUT_MSG)
     return _course_login_session(member_id)
 
 
@@ -62654,13 +62703,20 @@ def course_login_code(payload: CourseCodeLoginRequest, request: Request):
         raise HTTPException(status_code=400, detail="メールアドレスを入れてください。")
     _check_rate_limit_value(email, bucket="course_code", limit=10, window=600)
     _check_rate_limit_value("*", bucket="course_code_all", limit=300, window=60)
-    member_id = _course_check_code(email, code)
+    member_id, why = _course_check_code(email, code)
+    if why == "locked":
+        log.info("[course] code login locked (too many tries in 24h)")
+        raise HTTPException(status_code=429, detail="ログインコードのまちがいが多いため、このメールアドレスのログインコードは、しばらく（最長 24 時間）使えません。"
+                            "メールのリンクから入ってください。リンクが開けないときは、公式 LINE または info@trillion-ai-juku.com までご連絡ください。")
     if not member_id:
         log.info(f"[course] code login failed (len={len(code)})")
-        raise HTTPException(status_code=401, detail="メールアドレスかログインコードがちがうか、コードの有効期限（7 日）が切れています。"
-                            "メールアドレスは、お支払いのときに入れたもの（ログインのメールが届いたアドレス）です。"
-                            "5 回まちがえるとそのコードは使えなくなります。そのときは「ログインリンクを送る」で新しいメールを受け取ってください。")
-    return _course_login_session(member_id)
+        raise HTTPException(status_code=401, detail="メールアドレスかログインコードがちがいます（ログインコードの期限は 7 日です）。"
+                            "メールアドレスは、お支払いのときのもの（転送されたメールなら、保護者の方のアドレス）です。"
+                            "何度もまちがえるとログインコードが使えなくなります。そのときは「ログインリンクを送る」で新しいメールを受け取ってください。")
+    res = _course_login_session(member_id)
+    # 保存 (localStorage) ができない端末でも再読み込みで入り直せるよう、そのコードの行の短いリンクを返す (画面が URL に入れる)
+    res["link"] = _course_link_for_code(member_id, code)
+    return res
 
 
 @app.get("/api/course/me")

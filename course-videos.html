@@ -86,20 +86,20 @@
         <div style="margin-top:0.8rem;"><button type="submit" class="btn" id="loginBtn">ログインリンクを送る</button></div>
         <div class="msg" id="loginMsg"></div>
       </form>
+      <p class="muted" style="margin-top:1rem;">数分たっても届かない場合は、①迷惑メールフォルダ、②お支払い（決済画面）で使ったメールアドレスと同じか、をご確認ください。届いているメールがあればそのリンクをお使いいただけます。それでも届かないときは、お申込者名・生徒名・受講講座名を添えて <a href="https://lin.ee/ZHlrRjh" target="_blank" rel="noopener">公式 LINE</a> または <a href="mailto:info@trillion-ai-juku.com">info@trillion-ai-juku.com</a> へご連絡ください。</p>
       <!-- 🔑 2026-12-19: 転送したメールでリンクが途中で切れた・別の端末で開くとき用 -->
-      <div class="code-box">
-        <h3>メールのログインコードで入る</h3>
-        <p class="muted">リンクが開けないとき（転送したメールでリンクが途中で切れたときなど）は、ログインのメールに書いてある 6 けたの「ログインコード」で入れます。メールアドレスは、お支払いのときに入れたもの（ログインのメールが届いたアドレス）です。</p>
+      <div class="code-box" id="codeBox">
+        <h3>ログインコードで入る</h3>
+        <p class="muted">リンクが開けないとき（転送したメールでリンクが途中で切れたときなど）は、塾からのメール（件名「視聴ページのログインリンク」や、動画のお知らせ）に書いてある 6 けたの「ログインコード」で入れます。メールアドレスは、お支払いのときのものです。<strong>転送されたメールの場合は、生徒さん自身のアドレスではなく、転送した方（保護者の方）のアドレス</strong>を入れてください。</p>
         <form id="codeForm" style="margin-top:0.7rem;">
           <label for="codeEmail">メールアドレス</label>
           <input type="email" id="codeEmail" autocomplete="email" inputmode="email" required placeholder="example@mail.com">
           <label for="code" style="margin-top:0.6rem;">ログインコード（6 けたの数字）</label>
           <input type="text" class="code-input" id="code" autocomplete="one-time-code" inputmode="numeric" maxlength="8" required placeholder="123456">
-          <div style="margin-top:0.8rem;"><button type="submit" class="btn" id="codeBtn">コードで入る</button></div>
+          <div style="margin-top:0.8rem;"><button type="submit" class="btn" id="codeBtn">ログインコードで入る</button></div>
           <div class="msg" id="codeMsg"></div>
         </form>
       </div>
-      <p class="muted" style="margin-top:1rem;">数分たっても届かない場合は、①迷惑メールフォルダ、②お支払い（決済画面）で使ったメールアドレスと同じか、をご確認ください。届いているメールがあればそのリンクをお使いいただけます。それでも届かないときは、お申込者名・生徒名・受講講座名を添えて <a href="https://lin.ee/ZHlrRjh" target="_blank" rel="noopener">公式 LINE</a> または <a href="mailto:info@trillion-ai-juku.com">info@trillion-ai-juku.com</a> へご連絡ください。</p>
     </section>
 
     <!-- 交換中 -->
@@ -115,7 +115,7 @@
         <div id="whoami"></div>
       </div>
       <div class="card">
-        <div class="alert info" id="storageNote" hidden>この端末（ブラウザ）ではログインを保存できないため、次に開くときも、メールのリンクかログインコードから入ってください（学校の端末・プライベートブラウズ・Cookie をブロックする設定などで起こります）。</div>
+        <div class="alert info" id="storageNote" hidden>この端末（ブラウザ）ではログインを保存できません。ページを閉じると、次はもう一度メールのリンクかログインコードで入る必要があります（リンクとログインコードは 7 日間有効です。学校の端末・プライベートブラウズ・Cookie をブロックする設定などで起こります）。</div>
         <div class="courses-bar" id="coursesBar"></div>
         <p class="muted" id="portalNote">各講座とも毎週月曜に 2 本ずつ動画を追加します（月 8 本）。追加したときは、お支払い時のメールアドレスへお知らせします。新しい動画が上に並びます。はじめての方は一番下の第1回からご覧ください。</p>
         <p class="muted" id="winterNote" hidden style="margin-top:0.4rem;"></p>
@@ -151,7 +151,7 @@
         try {
           var exp = parseInt(localStorage.getItem(EXP_KEY) || '0', 10);
           if (exp && exp < Date.now() / 1000) { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(EXP_KEY); return memToken; }
-          return localStorage.getItem(TOKEN_KEY) || memToken;
+          return memToken || localStorage.getItem(TOKEN_KEY);   // このページで入ったログインを先に (書き込みだけ失敗して古い値が残る端末でも新しいほうを使う)
         } catch (e) { return memToken; }
       }
       function saveToken(tok, expiresIn) {
@@ -165,7 +165,12 @@
       function topMsg(text, info) {
         var el = $('topMsg'); el.textContent = text || ''; el.hidden = !text; el.className = info ? 'alert info' : 'alert';
       }
-      var FILTER_MSG = 'サーバーから正しい返事が届きませんでした。学校や会社の端末では、フィルタ（閲覧の制限）で止められている可能性があります。ご家庭の端末や、スマホのモバイル通信でお試しください。';
+      var FILTER_MSG = 'ページを読み込めませんでした。学校や会社の端末では、閲覧の制限（フィルタ）で止められていることがあります。ご家庭の Wi-Fi やスマホの通信でお試しください。';
+      var CUT_MSG = 'リンクが途中で切れているようです（メールを転送したときなどに起こります）。塾からのメールに書いてある 6 けたの「ログインコード」を、このページの下のほうの「ログインコードで入る」に入れてください。';
+      function toCodeBox() {   // リンクが切れた・無効のときは、コードの欄へ動かす
+        try { $('codeBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+        try { $('codeEmail').focus({ preventScroll: true }); } catch (e) {}
+      }
       async function api(path, opts) {
         opts = opts || {};
         var headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
@@ -405,7 +410,7 @@
           render(me);
         } catch (e) {
           try { console.error('[course] render failed', e); } catch (e2) {}
-          showRetry('ページの表示に失敗しました。ページを再読み込みしてください。直らないときは、お使いの端末（iPad・iPhone など）と、Safari か Chrome かを添えて、公式 LINE または info@trillion-ai-juku.com までご連絡ください。');
+          showRetry('ページの表示に失敗しました。下の「もう一度読み込む」を押してください。直らないときは、お使いの端末（iPad・iPhone など）と、Safari か Chrome かを添えて、公式 LINE または info@trillion-ai-juku.com までご連絡ください。');
           return;
         }
         $('storageNote').hidden = (saved !== false);
@@ -415,6 +420,8 @@
       async function afterLogin(r) {
         var saved = saveToken(r.token, r.expires_in);
         if (saved) { try { history.replaceState(null, '', window.location.pathname); } catch (e) {} }
+        // 保存できない端末でコードで入ったときは、その短いリンクを URL に入れ、再読み込みでも入り直せるようにする
+        else if (r.link && /^[A-Za-z0-9_-]{16}$/.test(r.link)) { try { history.replaceState(null, '', window.location.pathname + '?t=' + r.link); } catch (e) {} }
         await loadPortal(saved);
       }
       $('retryBtn').addEventListener('click', function () { window.location.reload(); });
@@ -433,9 +440,9 @@
           await afterLogin(r);
         } catch (err) {
           msg.className = 'msg err';
-          msg.textContent = err.status === 429 ? '試した回数が多すぎます。10 分ほど待ってからもう一度お試しください。' : netMsg(err, 'ログインできませんでした。');
+          msg.textContent = err.status === 429 && !/最長 24 時間/.test(err.message || '') ? 'ログインコードを試した回数が多すぎます。10 分ほど待ってからもう一度お試しください。' : netMsg(err, 'ログインできませんでした。');
         } finally {
-          $('codeBtn').disabled = false; $('codeBtn').textContent = 'コードで入る';
+          $('codeBtn').disabled = false; $('codeBtn').textContent = 'ログインコードで入る';
         }
       });
 
@@ -447,7 +454,8 @@
         var t = tm ? tm[0] : '';
         if (params.has('t') && t.length < 16) {   // ?t= はあるのに中身が無い・短い = 転送などで途中で切れた
           show('loginView');
-          topMsg('リンクが途中で切れているようです（メールを転送したときなどに起こります）。ログインのメールに書いてある 6 けたの「ログインコード」を、下の「メールのログインコードで入る」に入れてください。');
+          topMsg(CUT_MSG);
+          toCodeBox();
           return;
         }
         if (t) {
@@ -458,6 +466,7 @@
           } catch (err) {
             show('loginView');
             topMsg(err.status === 401 || err.status === 403 ? (err.message || 'リンクが無効か、有効期限が切れています。') : netMsg(err, 'ログインできませんでした。'));
+            if (err.status === 401) toCodeBox();
           }
           return;
         }
