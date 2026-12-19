@@ -2245,6 +2245,21 @@ def init_db():
         sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_course_video_notices_uniq ON course_video_notices(video_id, email);
+    -- 🔑 視聴ページの短いログインリンク (?t=<16字>) と 6 桁のログインコード (2026-12-19)。
+    --   転送したメールで長いリンク (約174字) が途中で切れ、子の端末で開けなかった相談から。
+    --   link_id は推測できない 16 字・コードは HMAC だけを保存。期限 7 日・同じリンクは何度でも使える。
+    --   code_fails: コードの打ち間違い (受講者ごとに有効な行すべてへ数える)。5 回でその行のコードは使えない (リンクは使える)。
+    CREATE TABLE IF NOT EXISTS course_login_links (
+        id {pk},
+        member_id INTEGER NOT NULL,
+        link_id TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        expires_ts INTEGER NOT NULL,
+        code_fails INTEGER DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_course_login_links_link ON course_login_links(link_id);
+    CREATE INDEX IF NOT EXISTS idx_course_login_links_member ON course_login_links(member_id, expires_ts);
     -- ❄️ 冬期講習2026 (単発の買い切り・/api/winter/checkout の Checkout) の購入記録。1 決済 = 1 行。
     --   item_keys は視聴できる講座 (セットは中身の講座に展開済み)。視聴ページ (course_members と同じ身元) の入室判定に使う。
     --   status: paid / refunded (返金は塾長が CEO の API で切り替える)。student_id 列なし (_ORPHAN_SWEEP_TABLES 対象外)。
@@ -62073,6 +62088,15 @@ def _course_member_refresh(email: str, force: bool = False) -> Optional[dict]:
                                  ending=fetched.get("ending") if isinstance(fetched.get("ending"), dict) else None)
 
 
+_COURSE_URL_IN_HTML_RE = re.compile(r"https://[A-Za-z0-9._~:/?#@!$%&;+,=\-]+")
+
+
+def _course_autolink(escaped_html: str) -> str:
+    """HTML に直した本文の https の URL を押せるリンク (<a>) にする (2026-12-19)。
+    受け取った側・転送した先のメールソフトの自動リンクに任せると、長い URL が途中までしかリンクにならないことがあるため。"""
+    return _COURSE_URL_IN_HTML_RE.sub(lambda m: f'<a href="{m.group(0)}" style="color:#0B5394;word-break:break-all;">{m.group(0)}</a>', escaped_html)
+
+
 def _course_send_email(to_email: str, subject: str, body_text: str) -> dict:
     """講座受講者向けの Resend 送信 (塾生向け _send_message_email とは差出人・体裁を分ける)。例外は握る。"""
     if not RESEND_API_KEY:
@@ -62085,7 +62109,7 @@ def _course_send_email(to_email: str, subject: str, body_text: str) -> dict:
     raw_subject = (subject or "").replace("\r", "").replace("\n", " ")[:200]
     body_norm = (body_text or "").replace("\r\n", "\n").replace("\r", "\n")
     html = ("<!DOCTYPE html><html><body style=\"font-family:sans-serif;line-height:1.8;color:#1a1a1a;padding:1.2rem;max-width:620px;margin:0 auto;\">"
-            "<div style=\"white-space:pre-wrap;\">" + _esc(body_norm) + "</div></body></html>")
+            "<div style=\"white-space:pre-wrap;\">" + _course_autolink(_esc(body_norm)) + "</div></body></html>")
     try:
         import urllib.request as _ur
         req = _ur.Request(
@@ -62295,15 +62319,130 @@ def _course_notify_video(video: dict, resend_all: bool = False) -> dict:
     return {"queued": len(targets), "recipients": len(targets), "background": True}
 
 
+_COURSE_LINK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16}$")
+COURSE_CODE_MAX_FAILS = 5        # 1 行のコードはこの回数まちがえたら使えない (リンクは使える)
+COURSE_CODE_KEEP = 3             # 受講者ごとに、コードで入れる行は新しい 3 つまで (総当たりで当たる確率を増やさない)
+
+
+def _course_code_hash(link_id: str, code: str) -> str:
+    return hmac.new(MAGIC_LINK_SECRET.encode(), f"coursecode.{link_id}.{code}".encode(), hashlib.sha256).hexdigest()
+
+
+def _course_new_login(member_id: int) -> dict:
+    """🔑 視聴ページのログインを 1 つ発行する (2026-12-19)。
+    返り値: {"url": 短いリンク (約66字・?t=<16字>), "code": 6 桁のログインコード}。
+    転送したメールで長いリンク (約174字) が途中で切れて開けなかった相談から、リンクを短くし、打てるコードも付ける。
+    DB に書けなかったときは従来の長いリンク (署名つき・7 日) に戻し、code は None。"""
+    import time as _t
+    now = int(_t.time())
+    link_id = secrets.token_urlsafe(12)            # 16 字 [A-Za-z0-9_-]
+    code = f"{secrets.randbelow(10**6):06d}"
+    try:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("INSERT INTO course_login_links (member_id, link_id, code_hash, expires_ts, code_fails) VALUES (?, ?, ?, ?, 0)",
+                      (int(member_id), link_id, _course_code_hash(link_id, code), now + COURSE_MAGIC_TTL_SEC))
+            # コードで入れる行を新しい COURSE_CODE_KEEP 個に絞る (古い行はリンクとしては期限まで使える)
+            c.execute("SELECT id FROM course_login_links WHERE member_id = ? AND expires_ts > ? AND code_fails < ? ORDER BY id DESC",
+                      (int(member_id), now, COURSE_CODE_MAX_FAILS))
+            old = [r["id"] for r in c.fetchall()][COURSE_CODE_KEEP:]
+            for oid in old:
+                c.execute("UPDATE course_login_links SET code_fails = ? WHERE id = ?", (COURSE_CODE_MAX_FAILS, oid))
+            # 期限を 30 日過ぎた行は消す (台帳を太らせない)
+            c.execute("DELETE FROM course_login_links WHERE expires_ts < ?", (now - 30 * 86400,))
+            conn.commit()
+        finally:
+            conn.close()
+        return {"url": f"{_course_portal_url()}?t={link_id}", "code": code}
+    except Exception as e:
+        log.error(f"[course] login link insert failed: {type(e).__name__}: {str(e)[:200]}")
+        token = _sign_session_token(member_id, ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
+        return {"url": f"{_course_portal_url()}?t={token}", "code": None}
+
+
+def _course_login_how(member_id: int) -> str:
+    """お知らせメールの「視聴はこちら」の行 (短いリンク＋ログインコード)。"""
+    lg = _course_new_login(member_id)
+    s = f"{lg['url']}\n"
+    if lg.get("code"):
+        s += f"（ログインコード：{lg['code']}。リンクが開けないときは、視聴ページでメールアドレスとこのコードを入れると入れます）\n"
+    return s
+
+
+def _course_resolve_login(token: str) -> tuple:
+    """ログインリンクの t を受講者 id にする。返り値 (member_id or None, 理由)。理由: ok / expired / invalid。
+    短いリンク (16 字) は台帳、長いリンク (署名つき) は従来どおり検証。"""
+    import time as _t
+    tok = (token or "").strip()
+    if _COURSE_LINK_ID_RE.match(tok):
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT member_id, expires_ts FROM course_login_links WHERE link_id = ?", (tok,))
+            row = c.fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return None, "invalid"
+        if int(row["expires_ts"]) < int(_t.time()):
+            return None, "expired"
+        return int(row["member_id"]), "ok"
+    claims = _verify_session_token(tok, expected_type="coursemagic")
+    if claims:
+        return claims["student_id"], "ok"
+    # 署名は正しく期限だけ切れているか (「期限切れ」と「途中で切れた・壊れた」を言い分けるため)
+    try:
+        raw = base64.urlsafe_b64decode(tok + "=" * (-len(tok) % 4)).decode()
+        p = raw.split(".")
+        if len(p) == 4 and p[0] == "coursemagic":
+            exp_sig = hmac.new(MAGIC_LINK_SECRET.encode(), f"{p[0]}.{p[1]}.{p[2]}".encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(p[3], exp_sig) and int(p[2]) < int(_t.time()):
+                return None, "expired"
+    except Exception:
+        pass
+    return None, "invalid"
+
+
+def _course_check_code(email: str, code: str) -> Optional[int]:
+    """メールアドレス＋6 桁のコード → 受講者 id。まちがえたら、その人の有効な行すべての code_fails を 1 足す。"""
+    import time as _t
+    now = int(_t.time())
+    member = _course_member_by_email(email)
+    if not member or not re.fullmatch(r"[0-9]{6}", code or ""):
+        return None
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id, link_id, code_hash FROM course_login_links WHERE member_id = ? AND expires_ts > ? AND code_fails < ?",
+                  (int(member["id"]), now, COURSE_CODE_MAX_FAILS))
+        rows = c.fetchall()
+        for r in rows:
+            if hmac.compare_digest(r["code_hash"], _course_code_hash(r["link_id"], code)):
+                return int(member["id"])
+        if rows:
+            c.execute("UPDATE course_login_links SET code_fails = code_fails + 1 WHERE member_id = ? AND expires_ts > ? AND code_fails < ?",
+                      (int(member["id"]), now, COURSE_CODE_MAX_FAILS))
+            conn.commit()
+        return None
+    finally:
+        conn.close()
+
+
 def _course_send_login_link(member: dict, intro: str = "", subject: str = "") -> dict:
     """視聴ページのログインリンク (coursemagic 7 日) をメールで送る。intro は本文冒頭の一言 (決済直後の案内など)。"""
     if not _check_recipient_send_cap(member["email"], limit=6, window=3600):
         return {"sent": False, "error": "recipient cap"}
-    token = _sign_session_token(member["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-    link = f"{_course_portal_url()}?t={token}"
+    lg = _course_new_login(member["id"])
+    code_txt = ""
+    if lg.get("code"):
+        code_txt = (f"■ ログインコード：{lg['code']}\n"
+                    f"リンクが開けないとき（転送したメールでリンクが途中で切れたときなど）は、視聴ページ（{_course_portal_url()}）の"
+                    f"「メールのログインコードで入る」に、メールアドレス（{member['email']}）とこのコードを入れてください（7 日間有効）。\n\n")
     body = "トリリオン英語塾です。\n\n" + ((intro + "\n\n") if intro else "") + (
-        f"下のリンクを開くと、講座の視聴ページにログインできます（7 日間有効・同じリンクを何度でも使えます）。\n\n{link}\n\n"
-        f"開いた端末では、同じブラウザでは 30 日間そのまま開けます。生徒さんの端末でも開く場合は、このメールを転送してください。\n\n"
+        f"下のリンクを開くと、講座の視聴ページにログインできます（7 日間有効・同じリンクを何度でも使えます）。\n\n{lg['url']}\n\n"
+        + code_txt +
+        f"開いた端末では、同じブラウザでは 30 日間そのまま開けます。生徒さんの端末でも開く場合は、このメールを転送してください（ログインコードを伝えるだけでも入れます）。\n\n"
         f"このメールに心当たりがない場合は、そのまま無視してください。\n\n"
         f"ご不明な点は 公式 LINE（{COURSE_LINE_URL}）またはメール（{COURSE_CONTACT_EMAIL}）までご連絡ください。\nトリリオン英語塾（Trillion English Academy）")
     return _course_send_email(member["email"], subject or "【トリリオン英語塾】視聴ページのログインリンク", body)
@@ -62474,10 +62613,19 @@ def course_login_request(payload: CourseLoginRequest, request: Request):
 def course_login_verify(payload: CourseVerifyRequest, request: Request):
     """ログインリンクの token を 30 日のセッションに交換する。"""
     _check_rate_limit_ip(request, bucket="course_verify", limit=120, window=60)   # Vercel rewrite 経由で IP が共有されるため緩め (トークンは HMAC 署名付き)
-    claims = _verify_session_token((payload.token or "").strip(), expected_type="coursemagic")
-    if not claims:
-        raise HTTPException(status_code=401, detail="リンクが無効か、有効期限が切れています。視聴ページからもう一度ログインリンクを取得してください。")
-    member = _course_member_by_id(claims["student_id"])
+    # 🔑 2026-12-19: 短いリンク (16 字) と従来の長いリンクの両方を受ける。失敗は「期限切れ」と「途中で切れた・壊れた」を言い分ける
+    member_id, why = _course_resolve_login(payload.token)
+    if not member_id:
+        log.info(f"[course] login verify failed: {why} (len={len((payload.token or '').strip())})")
+        if why == "expired":
+            raise HTTPException(status_code=401, detail="このリンクは有効期限（7 日）が切れています。下の「ログインリンクを送る」で、新しいメールを受け取ってください。")
+        raise HTTPException(status_code=401, detail="リンクが途中で切れているか、正しくありません（メールを転送したときなどに起こります）。メールに書いてある 6 けたのログインコードを、下の「メールのログインコードで入る」に入れてください。")
+    return _course_login_session(member_id)
+
+
+def _course_login_session(member_id: int) -> dict:
+    """受講者 id → 30 日の視聴セッション。契約が無ければ 403。"""
+    member = _course_member_by_id(member_id)
     if member:
         member = _course_member_refresh(member["email"]) or member
     member = _course_member_with_access(member)
@@ -62486,6 +62634,33 @@ def course_login_verify(payload: CourseVerifyRequest, request: Request):
     session = _sign_session_token(member["id"], ttl_seconds=COURSE_SESSION_TTL_SEC, token_type="course")
     return {"ok": True, "token": session, "expires_in": COURSE_SESSION_TTL_SEC,
             "email": member["email"], "courses": [{"key": k, "name": _course_key_name(k)} for k in _course_member_all_keys(member)]}
+
+
+class CourseCodeLoginRequest(BaseModel):
+    email: str
+    code: str
+
+
+@app.post("/api/course/login/code")
+def course_login_code(payload: CourseCodeLoginRequest, request: Request):
+    """🔑 メールアドレス＋6 桁のログインコードで入る (2026-12-19)。リンクが転送で壊れた・別の端末で開くとき用。
+    総当たり対策: メールごとに 10 回/10 分・全体で 300 回/分・行ごとに 5 回まちがえたらそのコードは使えない・
+    コードで入れる行は受講者ごとに新しい 3 つまで。存在しないメールでも同じ答え (列挙対策)。"""
+    _check_rate_limit_ip(request, bucket="course_code", limit=60, window=60)
+    email = _course_norm_email(payload.email)
+    code = re.sub(r"[\s\-ー－‐]", "", (payload.code or ""))
+    code = code.translate(str.maketrans("０１２３４５６７８９", "0123456789"))[:12]
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="メールアドレスを入れてください。")
+    _check_rate_limit_value(email, bucket="course_code", limit=10, window=600)
+    _check_rate_limit_value("*", bucket="course_code_all", limit=300, window=60)
+    member_id = _course_check_code(email, code)
+    if not member_id:
+        log.info(f"[course] code login failed (len={len(code)})")
+        raise HTTPException(status_code=401, detail="メールアドレスかログインコードがちがうか、コードの有効期限（7 日）が切れています。"
+                            "メールアドレスは、お支払いのときに入れたもの（ログインのメールが届いたアドレス）です。"
+                            "5 回まちがえるとそのコードは使えなくなります。そのときは「ログインリンクを送る」で新しいメールを受け取ってください。")
+    return _course_login_session(member_id)
 
 
 @app.get("/api/course/me")
@@ -64004,8 +64179,7 @@ def _winter_notice_mail(member: dict, videos: list) -> tuple:
         listing += f"【{_course_key_name(key)}】\n" + "".join(f"・{v['title']}\n" for v in vs)
     subject = f"【{WINTER_LABEL}】動画を配信しました（{len(videos)}本）"
     if member.get("id"):
-        token = _sign_session_token(member["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-        how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+        how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(member["id"]) +
                f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
     else:
         how = (f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます。"
@@ -64900,8 +65074,7 @@ def _kt_notice_mail(member: dict, videos: list) -> tuple:
     _verb = "公開" if _lb == KK_LABEL else "配信"   # 🏛 国公立は配信日がないので「公開」
     subject = f"【{_lb}】動画を{_verb}しました（{len(videos)}本）"
     if member.get("id"):
-        token = _sign_session_token(member["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-        how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+        how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(member["id"]) +
                f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
     else:
         how = (f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます。"
@@ -65659,8 +65832,7 @@ def _ep2_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
@@ -66372,8 +66544,7 @@ def _ep1_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
@@ -67077,8 +67248,7 @@ def _eg2_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
@@ -67737,8 +67907,7 @@ def _ej_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
@@ -68458,8 +68627,7 @@ def _hm1_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
@@ -69207,8 +69375,7 @@ def _hm2_notify_due(dry_run: bool = False) -> dict:
                 _mm = None
             greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
             if _mm and _mm.get("id"):
-                token = _sign_session_token(_mm["id"], ttl_seconds=COURSE_MAGIC_TTL_SEC, token_type="coursemagic")
-                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n{_course_portal_url()}?t={token}\n"
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
                        f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
             else:
                 how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"

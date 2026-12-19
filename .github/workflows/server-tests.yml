@@ -285,6 +285,13 @@ jobs:
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_course_portal.py
 
+      # 🔑 視聴ページの短いログインリンクと 6 桁のログインコード (2026-12-19・転送したリンクが途中で切れて入れなかった相談から)。
+      - name: 視聴ページ 短いリンクとログインコード 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_course_login_code.py
+
       # ❄️ 冬期講習2026 (/api/winter/checkout・webhook の記録・視聴ページの講習対応・配信のお知らせ) (2026-11-10)。Stripe とメールは偽物。
       - name: 冬期講習 決済と視聴 回帰テスト
         if: ${{ !cancelled() }}
