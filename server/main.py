@@ -66551,7 +66551,7 @@ def admin_ep1_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, re
 #   → POST /api/eg2/checkout (ふつうのフォーム送信) → Stripe Checkout (mode=payment・1 回)
 #   → 本体 webhook が eg2_purchases に記録して視聴ページのログインリンクを送る → 視聴ページ (course-videos.html)。
 #   ★金額の正はここ (EG2_PRODUCTS)。申込ページ・特商法の表示は同じ値 (値を変えるときは全部)。
-#   ★視聴期限は人ごと: 支払った日 (JST) + EG2_VIEW_MONTHS か月 (案は準2級・準1級と同じ「申込から5か月」= 12 週＋付録の講座＋一次試験までの余裕)。
+#   ★視聴期限は人ごと: 支払った日 (JST) + EG2_VIEW_MONTHS か月 (12-19 塾長決定。準2級・準1級と同じ「申込から5か月」= 12 週＋付録の講座＋一次試験までの余裕)。
 #     期限は記録の行 (view_until) に持つ。延ばすときは管理 API で行の view_until を書き換える。
 #   ★EG2_SALES_FROM (JST の日付) が空なら決済の入口は閉じたまま。
 #   - コースは 2 つ: 通常 (eg2-std) と 質問つき (eg2-plus: 作文の添削 EG2_CORR_SUM+EG2_CORR_OPI 回・LINE で質問)。見られる動画は同じ講座キー eg2-step。
@@ -66568,17 +66568,17 @@ EG2_VIEW_MONTHS = 5
 EG2_SALES_FROM = os.getenv("EG2_SALES_FROM", "").strip()   # 例 "2027-01-10"。空 = 販売前 (決済画面を作らない)
 EG2_SITE_URL = os.getenv("EG2_SITE_URL", WINTER_SITE_URL).rstrip("/")
 EG2_PAGE = "eiken-g2"
-EG2_PRICE_STD = 24800    # ★案 (塾長の確認待ち)。準2級 19,800・準1級 29,800 のあいだ
-EG2_PRICE_PLUS = 34800   # ★案 (塾長の確認待ち)。準2級 29,800・準1級 39,800 のあいだ
-EG2_CORR_SUM = 3         # ★案: 質問つきの添削 要約の回数 (準2級 計4回・準1級 要約4＋意見論述4)
-EG2_CORR_OPI = 3         # ★案: 質問つきの添削 意見論述の回数
+EG2_PRICE_STD = 24800    # 12-19 塾長決定。準2級 19,800・準1級 29,800 のあいだ
+EG2_PRICE_PLUS = 34800   # 12-19 塾長決定。準2級 29,800・準1級 39,800 のあいだ
+EG2_CORR_SUM = 3         # 12-19 塾長決定: 質問つきの添削 要約の回数 (準2級 計4回・準1級 要約4＋意見論述4)
+EG2_CORR_OPI = 3         # 12-19 塾長決定: 質問つきの添削 意見論述の回数
 # 売るもの (sku) → {name, price, plus}。並び = 申込ページの並び
 EG2_PRODUCTS = {
     "eg2-std": {"name": "通常コース（動画54本＋テキストPDF 3冊＋放送音声）", "price": EG2_PRICE_STD, "plus": False},
     "eg2-plus": {"name": f"質問つきコース（通常コースの全部＋作文の添削{EG2_CORR_SUM + EG2_CORR_OPI}回＋LINEで質問）", "price": EG2_PRICE_PLUS, "plus": True},
 }
 EG2_UPGRADE_NAME = "質問つきコースへの切りかえ（通常コースとの差額）"
-EG2_TOTAL_VIDEOS = 54   # 全動画の本数 (第1〜3・5〜9週 各3・第4週 4・第10・11週 各5・第12週 9・付録2 7。付録1 二次面接はテキストだけ)
+EG2_TOTAL_VIDEOS = 54   # 全動画の本数 (第1〜3・5〜9週 各3・第4週 4・第10・11週 各5・第12週 9・付録2 7)。付録1 二次面接の動画3本は後日追加 (足しても受付の条件は 54本以上のまま)
 
 
 if EG2_SALES_FROM and not _EP1_DATE_RE.match(EG2_SALES_FROM):
