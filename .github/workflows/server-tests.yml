@@ -322,6 +322,13 @@ jobs:
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_ep1_eikenp1_course.py
 
+      # 📗 英検2級 3か月合格ステップアップ講座 (/api/eg2/checkout・eg2_purchases・準1級と同じ形・全54本が公開されてから開く) (2026-12-19)。Stripe とメールは偽物。
+      - name: 英検2級講座 決済と視聴 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_eg2_eikeng2_course.py
+
       # 📐 高校数学 文系の基礎講座 見放題パス (/api/hm1/checkout・hm1_purchases・先着30名・視聴は2027-03-31まで) (2026-12-04)。Stripe とメールは偽物。
       - name: 数学の見放題パス 決済と視聴 回帰テスト
         if: ${{ !cancelled() }}

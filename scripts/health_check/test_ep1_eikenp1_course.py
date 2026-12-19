@@ -438,7 +438,7 @@ def main():
     cvh = read("course-videos.html")
     check("H2. 視聴ページに講座の説明と期限", "id=\"ep1Note\"" in cvh and "me.ep1_view_until" in cvh and "英検準1級 4か月ステップアップ講座・英検準2級 ステップアップ講座をお申し込みの方" in cvh)
     ceo = read("ceo.html")
-    check("H3. CEO の動画登録の選択肢・受講者一覧 (準2級と同じ欄)", "addEp2Options(d.ep2_courses" in ceo and "m.ep2_names" in ceo and "英検講座（準2級・準1級）" in ceo)
+    check("H3. CEO の動画登録の選択肢・受講者一覧 (準2級と同じ欄)", "addEp2Options(d.ep2_courses" in ceo and "m.ep2_names" in ceo and "英検講座（準2級・2級・準1級）" in ceo)
     legal = read("legal.html")
     sec = legal.split('id="tokusho-eikenp1"', 1)[1].split("</section>", 1)[0] if 'id="tokusho-eikenp1"' in legal else ""
     check("H4. 特商法の表記の金額・期間がサーバと同じ", "29,800円" in sec and "39,800円" in sec and "10,000円" in sec
