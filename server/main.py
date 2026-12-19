@@ -62673,8 +62673,8 @@ def admin_course_video_list(authorization: Optional[str] = Header(None)):
     except Exception:
         _ejb = {}
     ep2_courses = [{"key": EP2_COURSE_KEY, "name": EP2_COURSE_NAME, "active_members": len(_eb)},
+                   {"key": EG2_COURSE_KEY, "name": EG2_COURSE_NAME, "active_members": len(_eg2b)},   # 📗 2級も同じ欄に (準2級→2級→準1級の順)
                    {"key": EP1_COURSE_KEY, "name": EP1_COURSE_NAME, "active_members": len(_e1b)},   # 📗 準1級も同じ欄に
-                   {"key": EG2_COURSE_KEY, "name": EG2_COURSE_NAME, "active_members": len(_eg2b)},   # 📗 2級も同じ欄に
                    {"key": HM1_COURSE_KEY, "name": HM1_COURSE_NAME, "active_members": len(_h1b)},   # 📐 数学の見放題パスも同じ欄に
                    {"key": HM2_COURSE_KEY, "name": HM2_COURSE_NAME, "active_members": len(_h2b)},   # 📐 数学の演習パスも
                    {"key": EJ_COURSE_KEY, "name": EJ_COURSE_NAME, "active_members": len(_ejb)}]   # 📘 難関大 英文解釈も
