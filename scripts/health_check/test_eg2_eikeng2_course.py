@@ -8,6 +8,7 @@ in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネット
   D. 視聴ページ: 講座だけの人もログインできる・期限を過ぎたら見られない・動画の登録とお知らせ
   E. 切りかえ: 通常の期間中に質問つき → 差額・期限はそのまま。同じコースは確認画面
   F. 返金・Stripe からの補い・管理 API (認証・期限の変更)
+  R. 返金と差額の組み合わせ (二重払いの片方だけ・期限のずれ・管理 API)・受付を閉じたあとの取りこぼしの補い
   G. 署名付き webhook (stripe 11.x の CI で実行)
   H. 画面と表記: 月謝アプリの取込で除外・視聴ページ・CEO の選択肢・特商法の金額
 """
@@ -317,9 +318,9 @@ def main():
     mod._eg2_webhook_record({"id": "cs_live_up_late", "payment_status": "paid", "livemode": True, "amount_total": 10000,
                              "customer_details": {"email": "late@example.invalid"},
                              "metadata": {"system": "juku-payment-eikeng2", "plan": "eg2-upgrade", "base_until": "2027-08-01"}})
-    check("E7. 期限切れの後に記録された差額は、もとの期限のまま (延びない)・塾長に二重払いの疑いとして知らせる",
+    check("E7. 期限切れの後に記録された差額は、もとの期限のまま (延びない)・塾長に返金を頼む",
           not mod._eg2_access("late@example.invalid")["until"]
-          and any("二重払い" in m["subject"] for m in MAILS if m["to"] == mod.COURSE_CONTACT_EMAIL), [m["subject"] for m in MAILS])
+          and any("差額だけの支払い" in m["subject"] for m in MAILS if m["to"] == mod.COURSE_CONTACT_EMAIL), [m["subject"] for m in MAILS])
     set_today("2027-03-02")
     MAILS.clear()
     mod._eg2_webhook_record({"id": "cs_live_s3", "payment_status": "paid", "livemode": True, "amount_total": 24800,
@@ -409,6 +410,141 @@ def main():
     e1c = [x for x in (cv.get("ep2_courses") or []) if x["key"] == "eg2-step"]
     check("F10. CEO の動画登録の選択肢に講座 (準2級と同じ欄・期間中の人数)", e1c and e1c[0]["active_members"] == len(mod._eg2_buyers()) >= 2
           and [x["key"] for x in cv["ep2_courses"]][:3] == ["ep2-step", "eg2-step", "ep1-step"], cv.get("ep2_courses"))   # 3 つ目以降は数学の見放題パス (hm1) など
+
+    # ---- R. 返金と差額の組み合わせ (2026-12-20 長文講座の点検で見つけた穴) ----
+    def rec(sid, em, plan, amt, **m):
+        mod._eg2_webhook_record({"id": sid, "payment_status": "paid", "livemode": True, "amount_total": amt, "customer_details": {"email": em},
+                                 "metadata": dict({"system": mod.EG2_SYSTEM_TAG, "plan": plan}, **m)})
+    def pid(sid):
+        conn = mod.db(); c = conn.cursor(); c.execute("SELECT id FROM eg2_purchases WHERE session_id = ?", (sid,)); r_ = c.fetchone(); conn.close(); return r_["id"]
+    def refund(sid, amt):
+        fake.checkout.Session.list = staticmethod(lambda **kw: {"data": [{"id": sid}]})
+        return mod._eg2_on_refund({"payment_intent": "pi_" + sid, "amount": amt, "amount_refunded": amt, "refunded": True})
+    def stop(sid, **kw):
+        return client.post(f"/api/admin/eg2/purchases/{pid(sid)}/status", headers=ADMIN, json=dict(status="refunded", **kw))
+    ac = mod._eg2_access
+    NONE = {"until": "", "plus": False}
+    S_, U_ = mod.EG2_PRICE_STD, mod.EG2_PRICE_PLUS - mod.EG2_PRICE_STD
+    _orig_rl = mod._check_rate_limit_ip
+    mod._check_rate_limit_ip = lambda *a, **k: None   # この節は管理 API を続けて呼ぶ
+    set_today("2027-02-01"); em = "dbl@example.invalid"
+    rec("cs_d1", em, "eg2-std", S_)
+    set_today("2027-02-02")
+    rec("cs_d2", em, "eg2-std", S_); rec("cs_d3", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    r1 = refund("cs_d2", S_)
+    check("R1. 二重払いの片方だけ返金 → 差額は生きる・期限は残った通常コースに合わせる", r1["updated"] and ac(em) == {"until": "2027-07-01", "plus": True}, ac(em))
+    check("R1b. 塾長へのメールに「差額も止めました」と書かない", "差額" not in MAILS[-1]["body"], MAILS[-1]["body"][:200])
+    refund("cs_d1", S_)
+    check("R2. 残りの通常コースも返金 → 差額も止まる・メールで知らせる", ac(em) == NONE and "差額" in MAILS[-1]["body"], ac(em))
+    em = "sameday@example.invalid"
+    rec("cs_y1", em, "eg2-std", S_); rec("cs_y2", em, "eg2-std", S_); rec("cs_y3", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    refund("cs_y2", S_)
+    check("R2b. 同じ日の二重払いの片方だけ返金 → 差額 (質問つき) は生きる", ac(em) == {"until": "2027-07-02", "plus": True}, ac(em))
+    em = "adm@example.invalid"
+    rec("cs_a1", em, "eg2-std", S_); rec("cs_a2", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    ra_ = stop("cs_a1")
+    check("R3. 管理 API で通常コースを止めても差額が残らない・差額の返金を案内", ra_.status_code == 200 and ac(em) == NONE
+          and f"{U_:,} 円" in ra_.json().get("note", "") and ra_.json().get("stopped_upgrades") == [pid("cs_a2")], (ra_.text[:300], ac(em)))
+    em = "ext@example.invalid"
+    set_today("2027-02-01"); rec("cs_e1x", em, "eg2-std", S_); rec("cs_e2x", em, "eg2-upgrade", U_, base_until="2027-07-01")
+    set_today("2027-04-01"); rec("cs_e3x", em, "eg2-std", S_)
+    refund("cs_e1x", S_); mid = ac(em); refund("cs_e3x", S_)
+    check("R3a. 延長のあと、もと→延長の順に返金 → 途中は質問つきのまま・最後は差額だけ残らない", mid == {"until": "2027-09-01", "plus": True} and ac(em) == NONE, (mid, ac(em)))
+    em = "late2@example.invalid"
+    set_today("2027-02-01"); rec("cs_l1", em, "eg2-std", S_)
+    set_today("2027-02-02"); rec("cs_l2", em, "eg2-std", S_)
+    refund("cs_l2", S_); rec("cs_l3", em, "eg2-upgrade", U_, base_until="2027-07-02"); refund("cs_l1", S_); refund("cs_l1", S_)
+    check("R3b. 期限がずれた差額も、通常コースが無くなれば止まる (返金の再送でも同じ)", ac(em) == NONE, ac(em))
+    em = "same@example.invalid"
+    rec("cs_s1x", em, "eg2-std", S_); rec("cs_s2x", em, "eg2-std", S_); rec("cs_s3x", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    stop("cs_s2x", view_until="2027-01-31")
+    check("R3c. 同じ日の二重払いの片方を、過去の期限と一緒に止めても、残りはそのまま", ac(em) == {"until": "2027-07-02", "plus": True}, ac(em))
+    em = "diff@example.invalid"
+    set_today("2027-02-01"); rec("cs_f1x", em, "eg2-std", S_)
+    set_today("2027-02-02"); rec("cs_f2x", em, "eg2-std", S_); rec("cs_f3x", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    stop("cs_f2x", view_until="2027-01-31")
+    check("R3d. 別の日の二重払いでも同じ (期限は残った方)", ac(em) == {"until": "2027-07-01", "plus": True}, ac(em))
+    em = "upg@example.invalid"
+    rec("cs_g1", em, "eg2-std", S_); rec("cs_g2", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    refund("cs_g2", U_)
+    check("R4. 差額だけ返金 → 通常コースに戻る (視聴は続く)", ac(em) == {"until": "2027-07-02", "plus": False}, ac(em))
+    em = "nplus@example.invalid"
+    rec("cs_n1", em, "eg2-std", S_); rec("cs_n2", em, "eg2-plus", S_ + U_)
+    refund("cs_n1", S_)
+    check("R5. 通常コースを返金しても、別に買った質問つきコースは動かない", ac(em) == {"until": "2027-07-02", "plus": True}, ac(em))
+    set_today("2027-02-02"); em = "orph@example.invalid"
+    rec("cs_o1", em, "eg2-std", S_); refund("cs_o1", S_); MAILS.clear(); rec("cs_o2", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    lst = {x["session_id"]: x for x in client.get("/api/admin/eg2/purchases", headers=ADMIN).json()["purchases"]}
+    check("R7. 通常コースの返金のあとに差額だけ払われても見られない・お知らせの宛先にも入らない・購入者に案内を送らず塾長に返金を頼む", ac(em) == NONE and em not in mod._eg2_buyers()
+          and lst["cs_o2"]["active"] is False and [m["to"] for m in MAILS] == [mod.COURSE_CONTACT_EMAIL] and "差額だけの支払い" in MAILS[0]["subject"], (ac(em), MAILS))
+    em = "back@example.invalid"
+    rec("cs_b1", em, "eg2-std", S_); rec("cs_b2", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    def put(sid, **kw):
+        return client.post(f"/api/admin/eg2/purchases/{pid(sid)}/status", headers=ADMIN, json=kw)
+    stop("cs_b1"); rb = put("cs_b1", status="paid").json(); b_mid = ac(em); put("cs_b2", status="paid")
+    check("R8. 誤って止めた通常コースを戻すと、止まったままの差額の番号を知らせる・戻せる", rb.get("held_upgrades") == [pid("cs_b2")] and "止まったまま" in rb.get("note", "")
+          and b_mid == {"until": "2027-07-02", "plus": False} and ac(em) == {"until": "2027-07-02", "plus": True}, (rb, b_mid, ac(em)))
+    em = "short@example.invalid"
+    rec("cs_h1", em, "eg2-std", S_); rec("cs_h2", em, "eg2-upgrade", U_, base_until="2027-07-01")
+    put("cs_h1", view_until="2027-01-31")
+    check("R9. 期限だけを縮めても、差額だけで見られることはない", ac(em) == NONE, ac(em))
+    rz = put("cs_h1", view_until="2027-7-1")
+    check("R9b. 0 を付けない日付も、そろえて保存する", rz.json().get("view_until") == "2027-07-01" and ac(em) == {"until": "2027-07-01", "plus": True}, (rz.text, ac(em)))
+    em = "resend@example.invalid"
+    rec("cs_r1", em, "eg2-std", S_); stop("cs_r1"); rec("cs_r2", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    refund("cs_r1", S_)
+    check("R10. 先に管理 API で止めてあっても、Stripe の返金のときに差額の行も止める", "差額" in MAILS[-1]["body"]
+          and [x["status"] for x in client.get("/api/admin/eg2/purchases", headers=ADMIN).json()["purchases"] if x["email"] == em] == ["refunded", "refunded"])
+    em = "three@example.invalid"
+    for d_, sid in (("2027-01-15", "cs_t1"), ("2027-02-01", "cs_t2"), ("2027-02-02", "cs_t3")):
+        set_today(d_); rec(sid, em, "eg2-std", S_)
+    rec("cs_t4", em, "eg2-upgrade", U_, base_until="2027-07-02")
+    refund("cs_t3", S_)
+    check("R11. 通常コースが 3 件のとき、期限は残ったいちばん遅い方", ac(em) == {"until": "2027-07-01", "plus": True}, ac(em))
+    mod._check_rate_limit_ip = _orig_rl
+
+    # 受付の日を空に戻しても、購入があれば毎朝の取りこぼしの補いは続く (スケジューラを 1 周だけ回す)
+    import asyncio
+    def run_morning(fail=False):
+        ran, n = [], [0]
+        class _Noon(datetime.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2027, 2, 2, 12, 0, tzinfo=tz)
+        async def fake_sleep(sec):
+            n[0] += 1
+            if n[0] > 1:
+                raise asyncio.CancelledError()
+        async def direct(fn, *a, **k):
+            return fn(*a, **k)
+        def boom():
+            raise RuntimeError("db down")
+        keep = {k: getattr(mod, k) for k in ("datetime", "_eg2_sync_from_stripe", "_eg2_notify_due", "db")}
+        o_sleep, o_thread = asyncio.sleep, asyncio.to_thread
+        try:
+            mod.datetime = _Noon
+            mod._eg2_sync_from_stripe = lambda *a, **k: ran.append("sync")
+            mod._eg2_notify_due = lambda *a, **k: ran.append("notify")
+            if fail:
+                mod.db = boom
+            asyncio.sleep, asyncio.to_thread = fake_sleep, direct
+            try:
+                asyncio.run(mod._eg2_notify_scheduler())
+            except asyncio.CancelledError:
+                pass
+        finally:
+            asyncio.sleep, asyncio.to_thread = o_sleep, o_thread
+            for k, v in keep.items():
+                setattr(mod, k, v)
+        return ran
+    keep_from, mod.EG2_SALES_FROM = mod.EG2_SALES_FROM, ""
+    check("R6. 受付の日を空にしても、購入があれば取りこぼしの補いとお知らせは続く", run_morning() == ["sync", "notify"], run_morning())
+    check("R6b. 購入の有無が読めない朝も、お知らせの処理までは進む", run_morning(fail=True) == ["notify"], run_morning(fail=True))
+    conn = mod.db(); c = conn.cursor(); c.execute("ALTER TABLE eg2_purchases RENAME TO eg2_keep"); c.execute("CREATE TABLE eg2_purchases AS SELECT * FROM eg2_keep WHERE 1 = 0"); conn.commit(); conn.close()
+    empty = run_morning()
+    conn = mod.db(); c = conn.cursor(); c.execute("DROP TABLE eg2_purchases"); c.execute("ALTER TABLE eg2_keep RENAME TO eg2_purchases"); conn.commit(); conn.close()
+    check("R6c. 販売前で購入も無ければ Stripe は見ない", empty == ["notify"], empty)
+    mod.EG2_SALES_FROM = keep_from
 
     # ---- G. 署名付き webhook ----
     mod.get_stripe = _orig_get_stripe
