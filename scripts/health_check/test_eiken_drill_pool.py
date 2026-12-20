@@ -114,8 +114,9 @@ def main():
     print("[1] シードの形式")
     check("問題数が 300 以上", len(qs) >= 300, f"n={len(qs)}")
     check("科目 eiken が canonical", "eiken" in mod._GRAMMAR_CANON_SUBJECTS and mod._canon_grammar_subject("英検") == "eiken")
-    check("単元の並び順: 語彙 4 単元 → 長文 4 単元", ORDER == ["2級 単語", "2級 句動詞・熟語", "準1級 単語", "準1級 句動詞・熟語",
-                                                     "2級 長文空所補充", "2級 長文 内容一致", "準1級 長文空所補充", "準1級 長文 内容一致"], str(ORDER))
+    check("単元の並び順: 語彙 4 単元 → 長文 4 単元 → 準2級 4 単元", ORDER == ["2級 単語", "2級 句動詞・熟語", "準1級 単語", "準1級 句動詞・熟語",
+                                                     "2級 長文空所補充", "2級 長文 内容一致", "準1級 長文空所補充", "準1級 長文 内容一致",
+                                                     "準2級 単語", "準2級 句動詞・熟語", "準2級 長文空所補充", "準2級 長文 内容一致"], str(ORDER))
     VOCAB_UNITS = ORDER[:4]
     bad = []
     seen = set()

@@ -52424,7 +52424,9 @@ _GRAMMAR_SUBJECT_UNIT_ORDER = {
     # 🏅 英検 語彙: 級 → 単語/句動詞 の順 (シード seed-data/eiken_vocab_pool_v1.json の unit 名と完全一致させる)
     "eiken": ["2級 単語", "2級 句動詞・熟語", "準1級 単語", "準1級 句動詞・熟語",
               # 📖 長文型 (本文 + 設問)。在庫は本文の本数で数える
-              "2級 長文空所補充", "2級 長文 内容一致", "準1級 長文空所補充", "準1級 長文 内容一致"],
+              "2級 長文空所補充", "2級 長文 内容一致", "準1級 長文空所補充", "準1級 長文 内容一致",
+              # 🏅 2026-12-20 準2級 (塾長「問題はAで」= 新しく書き下ろす)。問題は手元から取込 API で入れる (seed-data には置かない)
+              "準2級 単語", "準2級 句動詞・熟語", "準2級 長文空所補充", "準2級 長文 内容一致"],
     # 📖 2026-10-15 英語長文 (長文読解クラス用・科目 english_long)。本文型だけ (questions[] では入らない)。単元 = クラス:
     #   長文 Lv.1 = 月曜3限 長文読解 Lv.1 / 長文 Lv.2 = 火曜3限 長文読解 Lv.2 / 国公立 長文 = 金曜3限 国公立コース 長文読解。
     #   取込は手元のファイルから (取込仕様書 docs/drill-import-spec.md・seed-data には置かない)。level は standard だけ。
@@ -54310,7 +54312,7 @@ def _weakness_routine_cutoffs(now: Optional[datetime] = None) -> dict:
 #   - math: 共通テスト模試 mathct-* / 問題集 mathwb-* (math_drill_*.json の blind_review)。
 #     exam_questions を分解した古い数学の行 (source 'pool' 等) は出さない
 #   - chugaku*: 中学 5 教科のシード (chugaku_*_pool_v1.json。作問 → 盲検 3 名 → 点検)
-#   - eiken: 英検 2級 eiken2-* / 準1級 eikenp1-* (語彙・長文とも。eiken_*_pool_*.json の blind_review)。本文の source も同じ接頭辞
+#   - eiken: 英検 2級 eiken2-* / 準2級 eikenp2-app-* (盲検3名・手元から取込・2026-12-20) / 準1級 eikenp1-* (語彙・長文とも。eiken_*_pool_*.json の blind_review)。本文の source も同じ接頭辞
 #   - english_long: 英語長文 (2026-10-15)。取込でサーバが盲検 3 名の記録 (review) を必須にしている科目なので、取込スクリプト
 #     (scripts/drill_import) が付ける出典の形 = 設問 el-<set_id>-<qid> / 本文 englong:<set_id>:<pid> をそのまま許可する。
 #     自動で配るのはクラス自動宿題の長文クラス (高校生) だけ (3日ドリルの科目ではない・_drill_subject_band_ok で中学生には出ない)
@@ -54337,7 +54339,7 @@ _AUTO_DELIVERY_REVIEWED_SOURCES_DEFAULT = {
     "chugaku_rika": ("chugaku-rika-v1",),
     "chugaku_shakai": ("chugaku-shakai-v1",),
     "chugaku_kokugo": ("chugaku-kokugo-v1",),
-    "eiken": ("eiken2-*", "eikenp1-*"),
+    "eiken": ("eiken2-*", "eikenp1-*", "eikenp2-app-*"),
     "english_long": ("el-*", "englong:*"),
     "japanese": ("kosei-kokugo-v1",),
     "chemistry": ("kosei-chem-v1",),

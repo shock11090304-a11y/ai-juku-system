@@ -204,6 +204,7 @@ def main():
         ("earth", "kosei-phys-v1", False), ("english", "kosei-kokugo-v1", False),
         ("math", "mathct-r1-ia-1-1", True), ("math", "pool", False), ("eiken", "eikenp1-mock-v1 S1-A", True),
         ("eiken", "eiken2-honban-r1 大問2[2A]", True), ("eiken", "pool", False),
+        ("eiken", "eikenp2-app-s1-1", True), ("eiken", "eikenp2-x", False),
         ("chugaku_math", "chugaku-math-v1", True), ("chugaku_math", "chugaku-drill-v1", False),
         ("proficiency_test", "pt-t1-1", False), ("english", "pt-t1-1", False),
         # 📖 英語長文 (2026-10-15 コミット 8): 取込が盲検の記録を必須にしているので、取込スクリプトの出典の形だけを許可
