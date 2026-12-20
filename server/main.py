@@ -67552,10 +67552,12 @@ RS1_PRICE_PLUS = 14800    # 2026-12-20 塾長決定 (ハブの選択式)
 RS1_CORR = 4              # 2026-12-20 塾長決定: 添削つきの記述答案の添削の回数
 RS1_TOTAL_VIDEOS = 8      # 第1段の回の数 (1回1本)
 try:
-    RS1_PLUS_CAP = max(0, int(os.getenv("RS1_PLUS_CAP", "10") or 10))   # 添削つきの人数の上限 (先着・支払った人の数・2026-12-20 塾長決定 10名)。0 = 上限なし
+    RS1_PLUS_CAP = int(os.getenv("RS1_PLUS_CAP", "10") or 10)   # 添削つきの人数の上限 (先着・支払った人の数・2026-12-20 塾長決定 10名)。0 = 上限なし
+    if RS1_PLUS_CAP < 0:
+        raise ValueError("negative")
 except ValueError:
     RS1_PLUS_CAP = 10
-    log.error("[rs1] RS1_PLUS_CAP が数字ではありません — 先着10名で動いています")
+    log.error("[rs1] RS1_PLUS_CAP が 0 以上の数字ではありません — 先着10名で動いています")
 # 売るもの (sku) → {name, price, plus}。並び = 申込ページの並び
 RS1_PRODUCTS = {
     "rs1-std": {"name": "動画コース（動画8本＋テキスト＋授業ノート＋LINEで質問）", "price": RS1_PRICE_STD, "plus": False},
@@ -67581,6 +67583,27 @@ def _rs1_error_page(message: str, status: int = 400, next_step: str = ""):
     return _winter_error_page(message, status=status, label=RS1_LABEL, back_url=_rs1_back_url(), next_step=next_step, same_tab=True)
 
 
+def _rs1_rights(rows, today: str) -> dict:
+    """1 人分の paid の行 (plan, view_until) → {until, plus}。
+    ★視聴の期限は動画コース・添削つきの行だけで決める。差額の行は、期間中の動画コースがあるときだけ「添削つき」にする
+    (返金と差額の支払いの順番が入れかわっても、差額の 5,000 円だけで全部見られることがないように)。"""
+    out = {"until": "", "plus": False}
+    up = False
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if not vu or vu < today:
+            continue
+        if r["plan"] == "rs1-upgrade":
+            up = True
+            continue
+        out["until"] = max(out["until"], vu)
+        if r["plan"] == "rs1-plus":
+            out["plus"] = True
+    if up and out["until"]:
+        out["plus"] = True
+    return out
+
+
 def _rs1_access(email: str, today: Optional[str] = None, strict: bool = False) -> dict:
     """そのメールの視聴の権利 {until: 'YYYY-MM-DD' (一番遅い期限) | '', plus: bool (期間中の添削つきがある)}。
     paid の行のうち view_until が今日以降のものだけを見る。"""
@@ -67601,15 +67624,7 @@ def _rs1_access(email: str, today: Optional[str] = None, strict: bool = False) -
         return out
     finally:
         conn.close()
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        if vu > out["until"]:
-            out["until"] = vu
-        if (r["plan"] or "") in ("rs1-plus", "rs1-upgrade"):
-            out["plus"] = True
-    return out
+    return _rs1_rights(rows, today)
 
 
 def _rs1_keys_for_email(email: str, today: Optional[str] = None) -> list:
@@ -67623,18 +67638,18 @@ def _rs1_buyers(today: Optional[str] = None) -> dict:
     conn = db()
     try:
         c = conn.cursor()
-        c.execute("SELECT email, name, view_until FROM rs1_purchases WHERE status = 'paid' ORDER BY id")
+        c.execute("SELECT email, name, plan, view_until FROM rs1_purchases WHERE status = 'paid' ORDER BY id")
         rows = c.fetchall()
     finally:
         conn.close()
-    out = {}
+    by = {}
     for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        ent = out.setdefault(r["email"], {"name": "", "keys": {RS1_COURSE_KEY}, "until": ""})
-        ent["name"] = ent["name"] or (r["name"] or "")
-        ent["until"] = max(ent["until"], vu)
+        by.setdefault(r["email"], []).append(r)
+    out = {}
+    for em, rs in by.items():
+        until = _rs1_rights(rs, today)["until"]
+        if until:
+            out[em] = {"name": next((r["name"] for r in rs if r["name"]), ""), "keys": {RS1_COURSE_KEY}, "until": until}
     return out
 
 
@@ -67669,7 +67684,8 @@ def _rs1_plus_count() -> int:
     conn = db()
     try:
         c = conn.cursor()
-        c.execute("SELECT COUNT(DISTINCT email) AS n FROM rs1_purchases WHERE status = 'paid' AND livemode = 1 AND plan IN ('rs1-plus', 'rs1-upgrade')")
+        c.execute("SELECT COUNT(DISTINCT p.email) AS n FROM rs1_purchases p WHERE p.status = 'paid' AND p.livemode = 1 AND (p.plan = 'rs1-plus' OR (p.plan = 'rs1-upgrade' "
+                  "AND EXISTS (SELECT 1 FROM rs1_purchases b WHERE b.email = p.email AND b.status = 'paid' AND b.plan IN ('rs1-std', 'rs1-plus'))))")
         row = c.fetchone()
     finally:
         conn.close()
@@ -67919,12 +67935,19 @@ def _rs1_webhook_record(session: dict) -> bool:
         log.info(f"[rs1] purchase recorded id={row['id']} plan={plan} amount={amount} status={status}")
         if status != "paid":
             return True
+        if plan == "rs1-upgrade" and not prev["until"]:
+            # 差額の画面を開いたまま動画コースが返金された等。視聴も添削つきも付かない → 案内は送らず、塾長に返金を頼む
+            _rs1_owner_mail("★差額だけの支払いがありました（返金してください）",
+                            f"英語長文 第1段の差額（{amount:,}円・購入 #{row['id']}）の支払いがありましたが、期間中の動画コースがありません。視聴は付いておらず、購入者に案内メールも送っていません。\n"
+                            f"Stripe でこの {amount:,} 円を全額返金し、購入者に伝えてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                            "rs1_upgrade_without_base", {"session_id": sid})
+            return True
         plus = plan in ("rs1-plus", "rs1-upgrade")
-        if (plan != "rs1-upgrade" and prev["until"]) or (plan == "rs1-upgrade" and (prev["plus"] or not prev["until"])):
+        if (plan != "rs1-upgrade" and prev["until"]) or (plan == "rs1-upgrade" and prev["plus"]):
             # 2 つのタブで両方払った・差額を 2 回払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
             _rs1_owner_mail("★二重払いの疑いがあります",
                             f"英語長文 第1段の支払い（{plan}・{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに"
-                            f"{'期間中の購入（' + prev['until'] + 'まで' + ('・添削つき' if prev['plus'] else '') + '）がありました' if prev['until'] else '期間中の動画コースがありませんでした'}。\n"
+                            f"期間中の購入（{prev['until']}まで{'・添削つき' if prev['plus'] else ''}）がありました。\n"
                             "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/rs1/purchases）で確かめ、"
                             "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
                             f"購入者のメール: {email}\nStripe の決済: {sid}", "rs1_possible_double_pay", {"session_id": sid})
@@ -68325,6 +68348,10 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
                       (max(0, int(row["amount"] or 0) - (RS1_PRICE_PLUS - RS1_PRICE_STD)), int(purchase_id)))
         if new_st == "refunded" and row["plan"] == "rs1-std":
             stopped = _rs1_settle_upgrades(c, row)
+        held = []
+        if new_st == "paid" and row["status"] == "refunded" and row["plan"] == "rs1-std":
+            c.execute("SELECT id FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'refunded' ORDER BY id", (row["email"],))
+            held = [r["id"] for r in c.fetchall()]
         conn.commit()
     finally:
         conn.close()
@@ -68332,6 +68359,9 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
     if stopped:
         out["stopped_upgrades"] = stopped
         out["note"] = f"上に乗せた差額 (購入 #{', #'.join(str(i) for i in stopped)}) の視聴も止めました。差額の {RS1_PRICE_PLUS - RS1_PRICE_STD:,} 円は Stripe で別に返金してください。"
+    if held:
+        out["held_upgrades"] = held
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid を送ると添削つきに戻ります。"
     return out
 
 

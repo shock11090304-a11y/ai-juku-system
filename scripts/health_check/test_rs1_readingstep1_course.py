@@ -353,9 +353,9 @@ def main():
     mod._rs1_webhook_record({"id": "cs_live_up_late", "payment_status": "paid", "livemode": True, "amount_total": 5000,
                              "customer_details": {"email": "late@example.invalid"},
                              "metadata": {"system": "juku-payment-readingstep1", "plan": "rs1-upgrade", "base_until": "2028-03-01"}})
-    check("E7. 期限切れの後に記録された差額は、もとの期限のまま (延びない)・塾長に二重払いの疑いとして知らせる",
+    check("E7. 期限切れの後に記録された差額は、もとの期限のまま (延びない)・塾長に返金を頼む",
           not mod._rs1_access("late@example.invalid")["until"]
-          and any("二重払い" in m["subject"] for m in MAILS if m["to"] == mod.COURSE_CONTACT_EMAIL), [m["subject"] for m in MAILS])
+          and any("差額だけの支払い" in m["subject"] for m in MAILS if m["to"] == mod.COURSE_CONTACT_EMAIL), [m["subject"] for m in MAILS])
     set_today("2027-03-02")
     MAILS.clear()
     mod._rs1_webhook_record({"id": "cs_live_s3", "payment_status": "paid", "livemode": True, "amount_total": 9800,
@@ -489,6 +489,20 @@ def main():
     set_today("2027-02-02"); rec("cs_f2x", em, "rs1-std", 9800); rec("cs_f3x", em, "rs1-upgrade", 5000, base_until="2028-02-02")
     stop("cs_f2x", view_until="2027-01-31")
     check("R3d. 別の日の二重払いでも同じ (期限は残った方)", mod._rs1_access(em) == {"until": "2028-02-01", "plus": True}, mod._rs1_access(em))
+    em = "orph@example.invalid"
+    set_today("2027-02-02"); rec("cs_o1", em, "rs1-std", 9800); refund("cs_o1", 9800)
+    n0 = mod._rs1_plus_count(); rec("cs_o2", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    check("R3e. 動画コースの返金のあとに差額だけ払われても見られない・宛先にも人数にも入らない", mod._rs1_access(em) == {"until": "", "plus": False}
+          and em not in mod._rs1_buyers() and mod._rs1_plus_count() == n0, mod._rs1_access(em))
+    em = "back@example.invalid"
+    rec("cs_b1", em, "rs1-std", 9800); rec("cs_b2", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    stop("cs_b1"); rb = client.post(f"/api/admin/rs1/purchases/{pid('cs_b1')}/status", headers=ADMIN, json={"status": "paid"}).json()
+    client.post(f"/api/admin/rs1/purchases/{pid('cs_b2')}/status", headers=ADMIN, json={"status": "paid"})
+    check("R3f. 誤って止めた動画コースを戻すと、止まったままの差額の番号を知らせる・戻せる", rb.get("held_upgrades") == [pid("cs_b2")] and mod._rs1_access(em) == {"until": "2028-02-02", "plus": True}, rb)
+    em = "short@example.invalid"
+    rec("cs_h1", em, "rs1-std", 9800); rec("cs_h2", em, "rs1-upgrade", 5000, base_until="2028-01-15")
+    client.post(f"/api/admin/rs1/purchases/{pid('cs_h1')}/status", headers=ADMIN, json={"view_until": "2027-01-31"})
+    check("R3g. 期限だけを縮めても、差額だけで見られることはない", mod._rs1_access(em) == {"until": "", "plus": False}, mod._rs1_access(em))
     em = "down@example.invalid"
     rec("cs_w1", em, "rs1-plus", 14800)
     n_p = mod._rs1_plus_count()
