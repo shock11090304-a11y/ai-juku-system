@@ -9969,7 +9969,31 @@ def _ai_tannin_cfg() -> dict:
                 continue
         targets[g] = sorted(set(ids))
     return {"mode": mode if mode in ("off", "review", "live") else "review", "targets": targets,
-            "updated_at": cfg.get("updated_at")}
+            "students": _ai_tannin_clean_students(cfg.get("students")), "updated_at": cfg.get("updated_at")}
+
+
+def _ai_tannin_clean_students(raw) -> dict:
+    """生徒ごとの方針 {"<生徒番号>": {"note": AI に渡す方針, "block_units": [出さない単元名の頭]}}。
+    例: 英検の受ける級を下げた子に、上の級の問題を出さない。中身は DB だけに置く (公開リポジトリに書かない)。"""
+    out = {}
+    for k, v in (raw.items() if isinstance(raw, dict) else ()):
+        if not str(k).isdigit() or not isinstance(v, dict):
+            continue
+        note = re.sub(r"\s+", " ", str(v.get("note") or "")).strip()[:300]
+        bl = v.get("block_units") if isinstance(v.get("block_units"), list) else []
+        bl = [str(x).strip()[:40] for x in bl if str(x or "").strip()][:10]
+        if note or bl:
+            out[str(int(k))] = {"note": note, "block_units": bl}
+    return out
+
+
+def _ai_tannin_student_policy(sid: int) -> dict:
+    return _ai_tannin_cfg()["students"].get(str(int(sid))) or {"note": "", "block_units": []}
+
+
+def _ai_tannin_unit_blocked(unit: str, policy: dict) -> bool:
+    """単元名がその頭で始まるか (「2級」は「2級 単語」に当たり「準2級 単語」には当たらない)。"""
+    return any(str(unit or "").startswith(b) for b in policy.get("block_units") or [])
 
 
 def _ai_tannin_group_of(cfg: dict) -> dict:
@@ -10147,6 +10171,7 @@ def _ai_tannin_unit_for(subject_raw: str, topic: str, inv: dict):
 def _ai_tannin_drill_candidates(sid: int, st: dict, inv: dict) -> list:
     """配れる単元の候補 (サーバが決める・AI はこの中からしか選べない)。正答率の低い順に最大 4 つ。"""
     out, seen = [], set()
+    policy = _ai_tannin_student_policy(sid)
     conn = db()
     try:
         c = conn.cursor()
@@ -10164,7 +10189,7 @@ def _ai_tannin_drill_candidates(sid: int, st: dict, inv: dict) -> list:
         if not r or r in seen:
             continue
         subj, unit = r
-        if not _drill_subject_band_ok(subj, st.get("band")):
+        if not _drill_subject_band_ok(subj, st.get("band")) or _ai_tannin_unit_blocked(unit, policy):
             continue
         if f"{subj}|{unit}" in (st.get("units_3d") or []) or f"{subj}|{unit}" in (st.get("open_units") or []):
             continue
@@ -10199,7 +10224,8 @@ def _ai_tannin_fp(sid: int) -> str:
     return hashlib.sha256(json.dumps(marks, sort_keys=True).encode()).hexdigest()[:16]
 
 
-def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: bool, can_advise: bool, days_remaining) -> tuple:
+def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: bool, can_advise: bool, days_remaining,
+                      note: str = "") -> tuple:
     system = (
         "あなたはオンライン塾の担任です。生徒一人ひとりの専属チューターとして、学習データを読み、いまこの子に言う意味があるときだけ"
         "短いアドバイスを書き、必要なら弱点の問題 (候補の中から 1 つ) を出します。人間の担任が書くように、です・ます調で、やわらかく親しみのある口調。"
@@ -10211,6 +10237,8 @@ def _ai_tannin_prompt(group: str, m: dict, st: dict, cands: list, can_drill: boo
          f"組: {group} (A・B = 問題とアドバイス / C = アドバイスだけ)",
          f"学年: {m.get('grade') or '—'} / 目標: {m.get('goal') or '未入力'} / 本番まで: {days_remaining if days_remaining is not None else '—'} 日",
          f"最後に演習した日: {st.get('last_activity') or '記録なし'}"]
+    if note:
+        L.append(f"★この生徒の方針 (塾の決定・ほかの材料より優先して従う): {note}")
     for e in (m.get("mocks") or [])[:2]:
         L.append(f"模試 {e['name']} ({e['date']}): " + " / ".join(
             f"{x['subject']}" + (f" 偏差値{x['dev']}" if x.get('dev') is not None else "") + (f" 判定{x['judge']}" if x.get('judge') else "")
@@ -10289,7 +10317,8 @@ def _ai_tannin_plan_student(sid: int, group: str, inv: dict) -> Optional[dict]:
     cands = _ai_tannin_drill_candidates(sid, st, inv) if can_drill else []
     if not can_advise and not cands:
         return None
-    system, user = _ai_tannin_prompt(group, m, st, cands, bool(cands), can_advise, formula.get("days_remaining"))
+    system, user = _ai_tannin_prompt(group, m, st, cands, bool(cands), can_advise, formula.get("days_remaining"),
+                                     note=_ai_tannin_student_policy(sid)["note"])
     data = _call_anthropic_safe({
         "model": AI_TANNIN_MODEL, "max_tokens": 3000, "system": system,
         "messages": [{"role": "user", "content": user}],
@@ -10472,7 +10501,8 @@ def _ai_tannin_execute_locked(sid: int, item: dict, res: dict) -> dict:
     dr = item.get("drill")
     if dr:
         if st["ai_blocked"] or st["tannin_open"] or st["tannin_today"] or st["tannin_7d"] >= 4 or st["open14"] >= 2 \
-                or not _drill_subject_band_ok(dr["subject"], st["band"]):
+                or not _drill_subject_band_ok(dr["subject"], st["band"]) \
+                or _ai_tannin_unit_blocked(dr["unit"], _ai_tannin_student_policy(sid)):
             res["drill"] = "skipped:rules"
         else:
             title = _ai_tannin_drill_title(dr["unit"], bool(dr.get("passage")))
@@ -10712,7 +10742,7 @@ def admin_ai_tannin_get(authorization: Optional[str] = Header(None), days: int =
 
 @app.post("/api/admin/ai-tannin")
 def admin_ai_tannin_post(payload: dict, authorization: Optional[str] = Header(None)):
-    """🧑‍🏫 AI 担任の操作 (管理者だけ)。action: save_cfg {mode, targets} / run_now / approve {key, idx:[…]} / reject {key, idx:[…]}。"""
+    """🧑‍🏫 AI 担任の操作 (管理者だけ)。action: save_cfg {mode, targets} / save_student {student_id, note, block_units} / run_now / approve {key, idx:[…]} / reject {key, idx:[…]}。"""
     _verify_admin_required(authorization)
     action = str((payload or {}).get("action") or "")
     if action == "save_cfg":
@@ -10730,8 +10760,21 @@ def admin_ai_tannin_post(payload: dict, authorization: Optional[str] = Header(No
                 except (TypeError, ValueError):
                     raise HTTPException(status_code=400, detail=f"{g} の生徒番号が数字ではありません")
             clean[g] = sorted(set(ids))[:500]
-        _ai_tannin_kv_set("ai_tannin_cfg", {"mode": mode, "targets": clean, "updated_at": _utc_naive_iso()})
+        _ai_tannin_kv_set("ai_tannin_cfg", {"mode": mode, "targets": clean, "students": cur["students"], "updated_at": _utc_naive_iso()})
         return {"ok": True, "cfg": _ai_tannin_cfg()}
+    if action == "save_student":   # 生徒ごとの方針 (note も block_units も空なら外す)。mode と対象の生徒は変えない
+        sid_raw = str(payload.get("student_id") or "")
+        if not sid_raw.isdigit() or int(sid_raw) <= 0:
+            raise HTTPException(status_code=400, detail="student_id が要ります")
+        if payload.get("block_units") is not None and not isinstance(payload.get("block_units"), list):
+            raise HTTPException(status_code=400, detail="block_units は単元名の頭の一覧です")
+        cur = _ai_tannin_cfg()
+        sid_key = str(int(sid_raw))
+        students = {k: v for k, v in cur["students"].items() if k != sid_key}
+        students.update(_ai_tannin_clean_students({sid_key: {"note": payload.get("note"), "block_units": payload.get("block_units")}}))
+        _ai_tannin_kv_set("ai_tannin_cfg", {"mode": cur["mode"], "targets": cur["targets"], "students": students,
+                                            "updated_at": _utc_naive_iso()})
+        return {"ok": True, "student": _ai_tannin_student_policy(int(sid_key))}
     if action == "run_now":
         if _ai_tannin_cfg()["mode"] == "off":
             raise HTTPException(status_code=409, detail="AI 担任は停止中です (モードを確認モードにしてください)")

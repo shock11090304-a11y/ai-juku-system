@@ -365,6 +365,46 @@ def main():
     _seg = src[src.index("def _ai_tannin_state"):src.index("def _ai_tannin_inventory")]
     check("状態の日付を UTC のまま切らない", "at[:10]" not in _seg and ')[:10] if x and x["m"]' not in _seg)
 
+    print("[9] 生徒ごとの方針 (2026-12-20)")
+    setcfg("live", A=[a], C=[c_sid])
+    conn = mod.db(); c = conn.cursor()
+    for unit in ("2級 単語", "準1級 単語", "準2級 単語"):
+        for i in range(12):
+            c.execute("INSERT INTO grammar_questions (subject, unit, level, stem, choices, answer, explanation, source, active) "
+                      "VALUES ('eiken', ?, 'standard', ?, ?, 0, '解説', 'eiken2-vocab-v1', 1)",
+                      (unit, f"架空の {unit} {i} (  ).", json.dumps(["a", "b", "c", "d"])))
+    conn.commit(); conn.close()
+    pol = make_student(mod, "架空 方針", "pol@example.invalid", grade="高校2年")
+    weak_(pol, "eiken", "2級 単語", 0.2); weak_(pol, "english", "時制", 0.4)
+    inv9 = mod._ai_tannin_inventory()
+    units = lambda: [x["unit"] for x in mod._ai_tannin_drill_candidates(pol, mod._ai_tannin_state(pol), inv9)]
+    check("方針がなければ 2級 も候補 (下の確認が効いている)", units() == ["2級 単語", "時制"], units())
+    P = lambda **k: client.post("/api/admin/ai-tannin", headers=AH, json={"action": "save_student", **k})
+    r = P(student_id=pol, note="英検は準2級の取得を先にする。\n2級はすすめない。", block_units=["2級", "準1級"])
+    check("方針を保存できる", r.status_code == 200 and r.json()["student"] == {"note": "英検は準2級の取得を先にする。 2級はすすめない。", "block_units": ["2級", "準1級"]}, r.text[:200])
+    check("2級 は候補から外れ、英文法は残る", units() == ["時制"], units())
+    P9 = mod._ai_tannin_student_policy(pol)
+    check("「2級」は 準2級 に当たらない", not mod._ai_tannin_unit_blocked("準2級 単語", P9) and mod._ai_tannin_unit_blocked("2級 長文空所補充", P9)
+          and mod._ai_tannin_unit_blocked("準1級 単語", P9))
+    n0 = len(calls)
+    mod._ai_tannin_plan_student(pol, "A", inv9)
+    check("方針を AI に渡す", len(calls) == n0 + 1 and "英検は準2級の取得を先にする" in calls[-1]["body"]["messages"][0]["content"])
+    ot = make_student(mod, "架空 ほか", "ot@example.invalid", grade="高校2年"); weak_(ot)
+    mod._ai_tannin_plan_student(ot, "A", inv9)
+    check("ほかの生徒には渡さない", "この生徒の方針" not in calls[-1]["body"]["messages"][0]["content"])
+    ex = mod._ai_tannin_execute({"sid": pol, "advice": None, "drill": {"subject": "eiken", "unit": "2級 単語", "levels": ["standard"], "passage": False, "title": "x"}})
+    check("前に作った 2級 の提案も、届ける直前に止まる", ex["drill"] == "skipped:rules" and drills(pol) == 0, ex)
+    setcfg("review", A=[a, pol])
+    cf = client.get("/api/admin/ai-tannin", headers=AH).json()["cfg"]
+    check("CEO で対象やモードを保存しても方針は消えない", str(pol) in cf["students"] and cf["mode"] == "review", cf)
+    P(student_id=ot, note="n")
+    cf = mod._ai_tannin_cfg()
+    check("方針の保存は mode・対象・ほかの生徒の方針を変えない", cf["mode"] == "review" and cf["targets"]["A"] == sorted([a, pol]) and set(cf["students"]) == {str(pol), str(ot)}, cf)
+    check("番号なし・形の違う指定は 400", P(note="x").status_code == 400 and P(student_id=pol, block_units="2級").status_code == 400)
+    check("方針の保存は管理者だけ", client.post("/api/admin/ai-tannin", json={"action": "save_student", "student_id": pol}).status_code in (401, 403))
+    P(student_id=pol)
+    check("空で保存すると外れる", str(pol) not in mod._ai_tannin_cfg()["students"] and "2級 単語" in units())
+
     print("[6] 画面")
     html = open(os.path.join(REPO, "ceo.html"), encoding="utf-8").read()
     check("ハブのボタン・セクション・関数の公開", 'data-hub-target="aiTanninSection"' in html and 'id="aiTanninSection"' in html
