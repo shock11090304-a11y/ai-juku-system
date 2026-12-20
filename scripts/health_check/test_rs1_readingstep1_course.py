@@ -284,7 +284,7 @@ def main():
     st = client.get("/api/rs1/status")
     sj = st.json()
     check("S1. /api/rs1/status (個人情報なし・別の場所の申込ページから読める)", st.status_code == 200 and st.headers.get("access-control-allow-origin") == "*"
-          and sj == {"ok": True, "on_sale": True, "price_std": 9800, "price_plus": 14800, "corrections": 4, "view_months": 12, "plus_cap": 0, "plus_left": None}, sj)
+          and sj == {"ok": True, "on_sale": True, "price_std": 9800, "price_plus": 14800, "corrections": 4, "view_months": 12, "plus_cap": 10, "plus_left": 9}, sj)
     rc_ = mod._rs1_ready_count
     mod.RS1_TOTAL_VIDEOS = 8
     check("S2. 回の番号で数える (同じ回の二重登録・範囲外・番号なしは数えない)", rc_([{"title": "第1回 a"}, {"title": "第01回 b"}, {"title": "第8回 c"}, {"title": "第9回 d"}, {"title": "予告"}]) == 2)
