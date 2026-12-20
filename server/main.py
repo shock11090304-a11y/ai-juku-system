@@ -65467,6 +65467,50 @@ def _ep2_error_page(message: str, status: int = 400, next_step: str = ""):
     return _winter_error_page(message, status=status, label=EP2_LABEL, back_url=_ep2_back_url(), next_step=next_step, same_tab=True)
 
 
+_EIKEN_STEP_TABLES = {"ep2": "ep2_purchases", "ep1": "ep1_purchases", "eg2": "eg2_purchases"}
+
+
+def _eiken_step_rights(pre: str, rows, today: str) -> dict:
+    """英検講座 (pre = ep2 / ep1 / eg2) の 1 人分の paid の行 (plan, view_until) → {until, plus}。
+    ★視聴の期限は通常・質問つきの行だけで決める。差額の行は、期間中のコースがあるときだけ「質問つき」にする
+    (返金と差額の支払いの順番が入れかわっても、差額だけで全部見られることがないように)。"""
+    out = {"until": "", "plus": False}
+    up = False
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if not vu or vu < today:
+            continue
+        if r["plan"] == f"{pre}-upgrade":
+            up = True
+            continue
+        out["until"] = max(out["until"], vu)
+        if r["plan"] == f"{pre}-plus":
+            out["plus"] = True
+    if up and out["until"]:
+        out["plus"] = True
+    return out
+
+
+def _eiken_step_buyers(pre: str, course_key: str, today: str) -> dict:
+    """{email: {name, keys:set, until}} — 視聴期間中の購入者。"""
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute(f"SELECT email, name, plan, view_until FROM {_EIKEN_STEP_TABLES[pre]} WHERE status = 'paid' ORDER BY id")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    by = {}
+    for r in rows:
+        by.setdefault(r["email"], []).append(r)
+    out = {}
+    for em, rs in by.items():
+        until = _eiken_step_rights(pre, rs, today)["until"]
+        if until:
+            out[em] = {"name": next((r["name"] for r in rs if r["name"]), ""), "keys": {course_key}, "until": until}
+    return out
+
+
 def _ep2_access(email: str, today: Optional[str] = None, strict: bool = False) -> dict:
     """そのメールの視聴の権利 {until: 'YYYY-MM-DD' (一番遅い期限) | '', plus: bool (期間中の質問つきがある)}。
     paid の行のうち view_until が今日以降のものだけを見る。"""
@@ -65487,15 +65531,7 @@ def _ep2_access(email: str, today: Optional[str] = None, strict: bool = False) -
         return out
     finally:
         conn.close()
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        if vu > out["until"]:
-            out["until"] = vu
-        if (r["plan"] or "") in ("ep2-plus", "ep2-upgrade"):
-            out["plus"] = True
-    return out
+    return _eiken_step_rights("ep2", rows, today)
 
 
 def _ep2_keys_for_email(email: str, today: Optional[str] = None) -> list:
@@ -65505,23 +65541,7 @@ def _ep2_keys_for_email(email: str, today: Optional[str] = None) -> list:
 
 def _ep2_buyers(today: Optional[str] = None) -> dict:
     """{email: {name, keys:set, until}} — 視聴期間中の paid の購入者 (お知らせの宛先)。"""
-    today = today or _winter_today()
-    conn = db()
-    try:
-        c = conn.cursor()
-        c.execute("SELECT email, name, view_until FROM ep2_purchases WHERE status = 'paid' ORDER BY id")
-        rows = c.fetchall()
-    finally:
-        conn.close()
-    out = {}
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        ent = out.setdefault(r["email"], {"name": "", "keys": {EP2_COURSE_KEY}, "until": ""})
-        ent["name"] = ent["name"] or (r["name"] or "")
-        ent["until"] = max(ent["until"], vu)
-    return out
+    return _eiken_step_buyers("ep2", EP2_COURSE_KEY, today or _winter_today())
 
 
 def _ep2_published_videos(today: Optional[str] = None) -> list:
@@ -65749,12 +65769,19 @@ def _ep2_webhook_record(session: dict) -> bool:
         log.info(f"[ep2] purchase recorded id={row['id']} plan={plan} amount={amount} status={status}")
         if status != "paid":
             return True
+        if plan == "ep2-upgrade" and not prev["until"]:
+            # 差額の画面を開いたまま通常コースが返金された等。視聴も質問つきも付かない → 案内は送らず、塾長に返金を頼む
+            _ep2_owner_mail("★差額だけの支払いがありました（返金してください）",
+                            f"英検準2級講座の差額（{amount:,}円・購入 #{row['id']}）の支払いがありましたが、期間中の通常コースがありません。視聴は付いておらず、購入者に案内メールも送っていません。\n"
+                            f"Stripe でこの {amount:,} 円を全額返金し、購入者に伝えてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                            "ep2_upgrade_without_base", {"session_id": sid})
+            return True
         plus = plan in ("ep2-plus", "ep2-upgrade")
-        if (plan != "ep2-upgrade" and prev["until"]) or (plan == "ep2-upgrade" and (prev["plus"] or not prev["until"])):
+        if (plan != "ep2-upgrade" and prev["until"]) or (plan == "ep2-upgrade" and prev["plus"]):
             # 2 つのタブで両方払った・差額を 2 回払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
             _ep2_owner_mail("★二重払いの疑いがあります",
                             f"英検準2級講座の支払い（{plan}・{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに"
-                            f"{'期間中の購入（' + prev['until'] + 'まで' + ('・質問つき' if prev['plus'] else '') + '）がありました' if prev['until'] else '期間中の通常コースがありませんでした'}。\n"
+                            f"期間中の購入（{prev['until']}まで{'・質問つき' if prev['plus'] else ''}）がありました。\n"
                             "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/ep2/purchases）で確かめ、"
                             "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
                             f"購入者のメール: {email}\nStripe の決済: {sid}", "ep2_possible_double_pay", {"session_id": sid})
@@ -65847,6 +65874,35 @@ def _ep2_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
     return {"paid_sessions": found, "missing": len(missing), "recorded": recorded, "skipped_refunded": len(refunded_skip), "dry_run": dry_run}
 
 
+def _eiken_step_settle_upgrades(c, pre: str, row) -> list:
+    """英検講座 (pre = ep2 / ep1 / eg2) の通常コースの行 row を止めたとき、ほかに期間中の通常コースが無ければ、
+    同じメールの期間中の差額 (質問つきへの切りかえ) も止める。止めた行の id を返す。ほかに残っていれば差額は生かす。
+    ★差額は「同じ期限」で探さない (延長・二重払いで期限がずれる)。commit は呼び出し側。"""
+    table = _EIKEN_STEP_TABLES[pre]
+    today = _winter_today()
+    c.execute(f"SELECT id FROM {table} WHERE email = ? AND plan = ? AND status = 'paid' AND view_until >= ? AND id <> ? LIMIT 1",
+              (row["email"], f"{pre}-std", today, row["id"]))
+    if c.fetchone():
+        return []
+    c.execute(f"SELECT id FROM {table} WHERE email = ? AND plan = ? AND status = 'paid' AND view_until >= ? ORDER BY id",
+              (row["email"], f"{pre}-upgrade", today))
+    ids = [r["id"] for r in c.fetchall()]
+    for uid in ids:
+        c.execute(f"UPDATE {table} SET status = 'refunded' WHERE id = ?", (uid,))
+    return ids
+
+
+def _eiken_step_has_purchases(pre: str) -> bool:
+    """購入が 1 件でもあるか (受付の日を空に戻しても、買った人への取りこぼしの補いを続けるため)。"""
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute(f"SELECT id FROM {_EIKEN_STEP_TABLES[pre]} LIMIT 1")
+        return c.fetchone() is not None
+    finally:
+        conn.close()
+
+
 def _ep2_on_refund(charge: dict) -> dict:
     """本体 webhook の charge.refunded から呼ぶ: 全額返金 → その決済を refunded (視聴が止まる)。一部返金は塾長に知らせるだけ。
     照会・DB の失敗は握りつぶさない (呼び出し側が 500 → Stripe が再送)。"""
@@ -65872,15 +65928,12 @@ def _ep2_on_refund(charge: dict) -> dict:
             c = conn.cursor()
             c.execute("SELECT id, email, plan, status, view_until FROM ep2_purchases WHERE session_id = ?", (sid,))
             row = c.fetchone()
-            if row and full and row["status"] == "paid":
-                c.execute("UPDATE ep2_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+            if row and full:
+                if row["status"] == "paid":
+                    c.execute("UPDATE ep2_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
                 if row["plan"] == "ep2-std":
-                    # もとの通常コースが無くなったら、その上に乗せた差額 (同じ期限) も止める (差額 10,000 円だけで見られるのを防ぐ)
-                    c.execute("SELECT id FROM ep2_purchases WHERE email = ? AND plan = 'ep2-upgrade' AND status = 'paid' AND view_until = ?",
-                              (row["email"], row["view_until"]))
-                    upgrade_ids = [r["id"] for r in c.fetchall()]
-                    for uid in upgrade_ids:
-                        c.execute("UPDATE ep2_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+                    # 先に管理 API で止めてあっても、差額の確認はする (差額 10,000 円だけで見られるのを防ぐ)
+                    upgrade_ids = _eiken_step_settle_upgrades(c, "ep2", row)
                 conn.commit()
         finally:
             conn.close()
@@ -65888,7 +65941,7 @@ def _ep2_on_refund(charge: dict) -> dict:
         msg = "全額返金を確認したので、この決済の視聴を止めました（同じメールで期間中の別の購入があれば、そちらは見られます）。"
         if upgrade_ids:
             msg += (f"\nこの通常コースの上に乗せた差額（質問つきへの切りかえ・購入 #{', #'.join(str(i) for i in upgrade_ids)}）の視聴も止めました。"
-                    "差額の 10,000 円も返金するときは、Stripe で別に返金してください。")
+                    f"差額の {EP2_PRICE_PLUS - EP2_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
     elif full:
         msg = "全額返金を確認しましたが、購入の記録が見つからず、視聴の停止はしていません（記録が無ければ視聴もできない状態です）。"
     else:
@@ -65995,12 +66048,12 @@ async def _ep2_notify_scheduler():
             target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=6, second=0, microsecond=0)
             if now_jst >= target:
                 # 販売を止めても (EP2_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
-                if EP2_SALES_FROM:
-                    try:
+                try:
+                    if EP2_SALES_FROM or await asyncio.to_thread(_eiken_step_has_purchases, "ep2"):
                         sres = await asyncio.to_thread(_ep2_sync_from_stripe, 3, False)
                         log.info(f"[Ep2] stripe sync: {sres}")
-                    except Exception as _e:
-                        log.warning(f"[Ep2] stripe sync failed: {type(_e).__name__}")
+                except Exception as _e:
+                    log.warning(f"[Ep2] stripe sync failed: {type(_e).__name__}")
                 res = await asyncio.to_thread(_ep2_notify_due)
                 log.info(f"[Ep2] notify due: {res}")
                 target += timedelta(days=1)
@@ -66053,6 +66106,7 @@ def admin_ep2_purchases(authorization: Optional[str] = Header(None), x_cron_secr
     finally:
         conn.close()
     today = _winter_today()
+    buyers = _ep2_buyers(today)
     out, total = [], 0
     for r in rows:
         vu = str(r["view_until"] or "")[:10]
@@ -66061,7 +66115,7 @@ def admin_ep2_purchases(authorization: Optional[str] = Header(None), x_cron_secr
         out.append({"id": r["id"], "email": r["email"], "name": r["name"] or "", "plan": r["plan"] or "",
                     "plan_name": (EP2_PRODUCTS.get(r["plan"] or "") or {}).get("name") or (EP2_UPGRADE_NAME if r["plan"] == "ep2-upgrade" else r["plan"]),
                     "amount": int(r["amount"] or 0), "status": r["status"], "view_until": vu,
-                    "active": r["status"] == "paid" and bool(vu) and vu >= today,
+                    "active": r["status"] == "paid" and bool(vu) and vu >= today and r["email"] in buyers,   # 差額だけでは期間中にしない
                     "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
     return {"purchases": out, "paid_total": total, "on_sale": _ep2_on_sale(), "sales_from": EP2_SALES_FROM,
             "view_months": EP2_VIEW_MONTHS,
@@ -66086,7 +66140,7 @@ def admin_ep2_purchase_status(purchase_id: int, payload: Ep2PurchaseStatusIn, re
         raise HTTPException(status_code=400, detail="status は paid か refunded です")
     if vu:
         try:
-            datetime.strptime(vu, "%Y-%m-%d")
+            vu = datetime.strptime(vu, "%Y-%m-%d").strftime("%Y-%m-%d")   # 2027-7-1 → 2027-07-01 (文字の順で比べるため)
         except Exception:
             raise HTTPException(status_code=400, detail="view_until は YYYY-MM-DD です")
     conn = db()
@@ -66096,18 +66150,33 @@ def admin_ep2_purchase_status(purchase_id: int, payload: Ep2PurchaseStatusIn, re
         row = c.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        stopped, held = [], []
         new_st = st or row["status"]
         old_vu = str(row["view_until"] or "")[:10]
         new_vu = vu or old_vu
         c.execute("UPDATE ep2_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
-        if vu and old_vu:
+        if vu and old_vu and new_st == "paid":   # 止める行の期限を変えても、ほかの購入は動かさない
             # 通常コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「質問つき」だけ先に消える等)
             c.execute("UPDATE ep2_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
+        if new_st == "refunded" and row["plan"] == "ep2-std":
+            stopped = _eiken_step_settle_upgrades(c, "ep2", row)
+        if new_st == "paid" and row["status"] == "refunded" and row["plan"] == "ep2-std":
+            c.execute("SELECT id FROM ep2_purchases WHERE email = ? AND plan = 'ep2-upgrade' AND status = 'refunded' ORDER BY id", (row["email"],))
+            held = [r["id"] for r in c.fetchall()]
         conn.commit()
     finally:
         conn.close()
-    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    out = {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    if stopped:
+        out["stopped_upgrades"] = stopped
+        out["note"] = (f"上に乗せた差額 (購入 #{', #'.join(str(i) for i in stopped)}) の視聴も止めました。"
+                       f"差額の {EP2_PRICE_PLUS - EP2_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
+    if held:
+        # 返金済みの差額かもしれないので、自動では戻さない
+        out["held_upgrades"] = held
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
+    return out
 
 
 # ==========================================================================
@@ -66195,15 +66264,7 @@ def _ep1_access(email: str, today: Optional[str] = None, strict: bool = False) -
         return out
     finally:
         conn.close()
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        if vu > out["until"]:
-            out["until"] = vu
-        if (r["plan"] or "") in ("ep1-plus", "ep1-upgrade"):
-            out["plus"] = True
-    return out
+    return _eiken_step_rights("ep1", rows, today)
 
 
 def _ep1_keys_for_email(email: str, today: Optional[str] = None) -> list:
@@ -66213,23 +66274,7 @@ def _ep1_keys_for_email(email: str, today: Optional[str] = None) -> list:
 
 def _ep1_buyers(today: Optional[str] = None) -> dict:
     """{email: {name, keys:set, until}} — 視聴期間中の paid の購入者 (お知らせの宛先)。"""
-    today = today or _winter_today()
-    conn = db()
-    try:
-        c = conn.cursor()
-        c.execute("SELECT email, name, view_until FROM ep1_purchases WHERE status = 'paid' ORDER BY id")
-        rows = c.fetchall()
-    finally:
-        conn.close()
-    out = {}
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        ent = out.setdefault(r["email"], {"name": "", "keys": {EP1_COURSE_KEY}, "until": ""})
-        ent["name"] = ent["name"] or (r["name"] or "")
-        ent["until"] = max(ent["until"], vu)
-    return out
+    return _eiken_step_buyers("ep1", EP1_COURSE_KEY, today or _winter_today())
 
 
 def _ep1_published_videos(today: Optional[str] = None) -> list:
@@ -66458,12 +66503,19 @@ def _ep1_webhook_record(session: dict) -> bool:
         log.info(f"[ep1] purchase recorded id={row['id']} plan={plan} amount={amount} status={status}")
         if status != "paid":
             return True
+        if plan == "ep1-upgrade" and not prev["until"]:
+            # 差額の画面を開いたまま通常コースが返金された等。視聴も質問つきも付かない → 案内は送らず、塾長に返金を頼む
+            _ep1_owner_mail("★差額だけの支払いがありました（返金してください）",
+                            f"英検準1級講座の差額（{amount:,}円・購入 #{row['id']}）の支払いがありましたが、期間中の通常コースがありません。視聴は付いておらず、購入者に案内メールも送っていません。\n"
+                            f"Stripe でこの {amount:,} 円を全額返金し、購入者に伝えてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                            "ep1_upgrade_without_base", {"session_id": sid})
+            return True
         plus = plan in ("ep1-plus", "ep1-upgrade")
-        if (plan != "ep1-upgrade" and prev["until"]) or (plan == "ep1-upgrade" and (prev["plus"] or not prev["until"])):
+        if (plan != "ep1-upgrade" and prev["until"]) or (plan == "ep1-upgrade" and prev["plus"]):
             # 2 つのタブで両方払った・差額を 2 回払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
             _ep1_owner_mail("★二重払いの疑いがあります",
                             f"英検準1級講座の支払い（{plan}・{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに"
-                            f"{'期間中の購入（' + prev['until'] + 'まで' + ('・質問つき' if prev['plus'] else '') + '）がありました' if prev['until'] else '期間中の通常コースがありませんでした'}。\n"
+                            f"期間中の購入（{prev['until']}まで{'・質問つき' if prev['plus'] else ''}）がありました。\n"
                             "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/ep1/purchases）で確かめ、"
                             "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
                             f"購入者のメール: {email}\nStripe の決済: {sid}", "ep1_possible_double_pay", {"session_id": sid})
@@ -66584,15 +66636,12 @@ def _ep1_on_refund(charge: dict) -> dict:
             c = conn.cursor()
             c.execute("SELECT id, email, plan, status, view_until FROM ep1_purchases WHERE session_id = ?", (sid,))
             row = c.fetchone()
-            if row and full and row["status"] == "paid":
-                c.execute("UPDATE ep1_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+            if row and full:
+                if row["status"] == "paid":
+                    c.execute("UPDATE ep1_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
                 if row["plan"] == "ep1-std":
-                    # もとの通常コースが無くなったら、その上に乗せた差額 (同じ期限) も止める (差額 10,000 円だけで見られるのを防ぐ)
-                    c.execute("SELECT id FROM ep1_purchases WHERE email = ? AND plan = 'ep1-upgrade' AND status = 'paid' AND view_until = ?",
-                              (row["email"], row["view_until"]))
-                    upgrade_ids = [r["id"] for r in c.fetchall()]
-                    for uid in upgrade_ids:
-                        c.execute("UPDATE ep1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+                    # 先に管理 API で止めてあっても、差額の確認はする (差額 10,000 円だけで見られるのを防ぐ)
+                    upgrade_ids = _eiken_step_settle_upgrades(c, "ep1", row)
                 conn.commit()
         finally:
             conn.close()
@@ -66600,7 +66649,7 @@ def _ep1_on_refund(charge: dict) -> dict:
         msg = "全額返金を確認したので、この決済の視聴を止めました（同じメールで期間中の別の購入があれば、そちらは見られます）。"
         if upgrade_ids:
             msg += (f"\nこの通常コースの上に乗せた差額（質問つきへの切りかえ・購入 #{', #'.join(str(i) for i in upgrade_ids)}）の視聴も止めました。"
-                    "差額の 10,000 円も返金するときは、Stripe で別に返金してください。")
+                    f"差額の {EP1_PRICE_PLUS - EP1_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
     elif full:
         msg = "全額返金を確認しましたが、購入の記録が見つからず、視聴の停止はしていません（記録が無ければ視聴もできない状態です）。"
     else:
@@ -66707,12 +66756,12 @@ async def _ep1_notify_scheduler():
             target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=9, second=0, microsecond=0)
             if now_jst >= target:
                 # 販売を止めても (EP1_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
-                if EP1_SALES_FROM:
-                    try:
+                try:
+                    if EP1_SALES_FROM or await asyncio.to_thread(_eiken_step_has_purchases, "ep1"):
                         sres = await asyncio.to_thread(_ep1_sync_from_stripe, 3, False)
                         log.info(f"[Ep1] stripe sync: {sres}")
-                    except Exception as _e:
-                        log.warning(f"[Ep1] stripe sync failed: {type(_e).__name__}")
+                except Exception as _e:
+                    log.warning(f"[Ep1] stripe sync failed: {type(_e).__name__}")
                 res = await asyncio.to_thread(_ep1_notify_due)
                 log.info(f"[Ep1] notify due: {res}")
                 target += timedelta(days=1)
@@ -66765,6 +66814,7 @@ def admin_ep1_purchases(authorization: Optional[str] = Header(None), x_cron_secr
     finally:
         conn.close()
     today = _winter_today()
+    buyers = _ep1_buyers(today)
     out, total = [], 0
     for r in rows:
         vu = str(r["view_until"] or "")[:10]
@@ -66773,7 +66823,7 @@ def admin_ep1_purchases(authorization: Optional[str] = Header(None), x_cron_secr
         out.append({"id": r["id"], "email": r["email"], "name": r["name"] or "", "plan": r["plan"] or "",
                     "plan_name": (EP1_PRODUCTS.get(r["plan"] or "") or {}).get("name") or (EP1_UPGRADE_NAME if r["plan"] == "ep1-upgrade" else r["plan"]),
                     "amount": int(r["amount"] or 0), "status": r["status"], "view_until": vu,
-                    "active": r["status"] == "paid" and bool(vu) and vu >= today,
+                    "active": r["status"] == "paid" and bool(vu) and vu >= today and r["email"] in buyers,   # 差額だけでは期間中にしない
                     "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
     return {"purchases": out, "paid_total": total, "on_sale": _ep1_on_sale(), "sales_from": EP1_SALES_FROM,
             "view_months": EP1_VIEW_MONTHS,
@@ -66798,7 +66848,7 @@ def admin_ep1_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, re
         raise HTTPException(status_code=400, detail="status は paid か refunded です")
     if vu:
         try:
-            datetime.strptime(vu, "%Y-%m-%d")
+            vu = datetime.strptime(vu, "%Y-%m-%d").strftime("%Y-%m-%d")   # 2027-7-1 → 2027-07-01 (文字の順で比べるため)
         except Exception:
             raise HTTPException(status_code=400, detail="view_until は YYYY-MM-DD です")
     conn = db()
@@ -66808,18 +66858,33 @@ def admin_ep1_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, re
         row = c.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        stopped, held = [], []
         new_st = st or row["status"]
         old_vu = str(row["view_until"] or "")[:10]
         new_vu = vu or old_vu
         c.execute("UPDATE ep1_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
-        if vu and old_vu:
+        if vu and old_vu and new_st == "paid":   # 止める行の期限を変えても、ほかの購入は動かさない
             # 通常コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「質問つき」だけ先に消える等)
             c.execute("UPDATE ep1_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
+        if new_st == "refunded" and row["plan"] == "ep1-std":
+            stopped = _eiken_step_settle_upgrades(c, "ep1", row)
+        if new_st == "paid" and row["status"] == "refunded" and row["plan"] == "ep1-std":
+            c.execute("SELECT id FROM ep1_purchases WHERE email = ? AND plan = 'ep1-upgrade' AND status = 'refunded' ORDER BY id", (row["email"],))
+            held = [r["id"] for r in c.fetchall()]
         conn.commit()
     finally:
         conn.close()
-    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    out = {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    if stopped:
+        out["stopped_upgrades"] = stopped
+        out["note"] = (f"上に乗せた差額 (購入 #{', #'.join(str(i) for i in stopped)}) の視聴も止めました。"
+                       f"差額の {EP1_PRICE_PLUS - EP1_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
+    if held:
+        # 返金済みの差額かもしれないので、自動では戻さない
+        out["held_upgrades"] = held
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
+    return out
 
 
 # ==========================================================================
@@ -66899,15 +66964,7 @@ def _eg2_access(email: str, today: Optional[str] = None, strict: bool = False) -
         return out
     finally:
         conn.close()
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        if vu > out["until"]:
-            out["until"] = vu
-        if (r["plan"] or "") in ("eg2-plus", "eg2-upgrade"):
-            out["plus"] = True
-    return out
+    return _eiken_step_rights("eg2", rows, today)
 
 
 def _eg2_keys_for_email(email: str, today: Optional[str] = None) -> list:
@@ -66917,23 +66974,7 @@ def _eg2_keys_for_email(email: str, today: Optional[str] = None) -> list:
 
 def _eg2_buyers(today: Optional[str] = None) -> dict:
     """{email: {name, keys:set, until}} — 視聴期間中の paid の購入者 (お知らせの宛先)。"""
-    today = today or _winter_today()
-    conn = db()
-    try:
-        c = conn.cursor()
-        c.execute("SELECT email, name, view_until FROM eg2_purchases WHERE status = 'paid' ORDER BY id")
-        rows = c.fetchall()
-    finally:
-        conn.close()
-    out = {}
-    for r in rows:
-        vu = str(r["view_until"] or "")[:10]
-        if not vu or vu < today:
-            continue
-        ent = out.setdefault(r["email"], {"name": "", "keys": {EG2_COURSE_KEY}, "until": ""})
-        ent["name"] = ent["name"] or (r["name"] or "")
-        ent["until"] = max(ent["until"], vu)
-    return out
+    return _eiken_step_buyers("eg2", EG2_COURSE_KEY, today or _winter_today())
 
 
 def _eg2_published_videos(today: Optional[str] = None) -> list:
@@ -67162,12 +67203,19 @@ def _eg2_webhook_record(session: dict) -> bool:
         log.info(f"[eg2] purchase recorded id={row['id']} plan={plan} amount={amount} status={status}")
         if status != "paid":
             return True
+        if plan == "eg2-upgrade" and not prev["until"]:
+            # 差額の画面を開いたまま通常コースが返金された等。視聴も質問つきも付かない → 案内は送らず、塾長に返金を頼む
+            _eg2_owner_mail("★差額だけの支払いがありました（返金してください）",
+                            f"英検2級講座の差額（{amount:,}円・購入 #{row['id']}）の支払いがありましたが、期間中の通常コースがありません。視聴は付いておらず、購入者に案内メールも送っていません。\n"
+                            f"Stripe でこの {amount:,} 円を全額返金し、購入者に伝えてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                            "eg2_upgrade_without_base", {"session_id": sid})
+            return True
         plus = plan in ("eg2-plus", "eg2-upgrade")
-        if (plan != "eg2-upgrade" and prev["until"]) or (plan == "eg2-upgrade" and (prev["plus"] or not prev["until"])):
+        if (plan != "eg2-upgrade" and prev["until"]) or (plan == "eg2-upgrade" and prev["plus"]):
             # 2 つのタブで両方払った・差額を 2 回払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
             _eg2_owner_mail("★二重払いの疑いがあります",
                             f"英検2級講座の支払い（{plan}・{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに"
-                            f"{'期間中の購入（' + prev['until'] + 'まで' + ('・質問つき' if prev['plus'] else '') + '）がありました' if prev['until'] else '期間中の通常コースがありませんでした'}。\n"
+                            f"期間中の購入（{prev['until']}まで{'・質問つき' if prev['plus'] else ''}）がありました。\n"
                             "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/eg2/purchases）で確かめ、"
                             "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
                             f"購入者のメール: {email}\nStripe の決済: {sid}", "eg2_possible_double_pay", {"session_id": sid})
@@ -67288,15 +67336,12 @@ def _eg2_on_refund(charge: dict) -> dict:
             c = conn.cursor()
             c.execute("SELECT id, email, plan, status, view_until FROM eg2_purchases WHERE session_id = ?", (sid,))
             row = c.fetchone()
-            if row and full and row["status"] == "paid":
-                c.execute("UPDATE eg2_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+            if row and full:
+                if row["status"] == "paid":
+                    c.execute("UPDATE eg2_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
                 if row["plan"] == "eg2-std":
-                    # もとの通常コースが無くなったら、その上に乗せた差額 (同じ期限) も止める (差額だけで見られるのを防ぐ)
-                    c.execute("SELECT id FROM eg2_purchases WHERE email = ? AND plan = 'eg2-upgrade' AND status = 'paid' AND view_until = ?",
-                              (row["email"], row["view_until"]))
-                    upgrade_ids = [r["id"] for r in c.fetchall()]
-                    for uid in upgrade_ids:
-                        c.execute("UPDATE eg2_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+                    # 先に管理 API で止めてあっても、差額の確認はする (差額だけで見られるのを防ぐ)
+                    upgrade_ids = _eiken_step_settle_upgrades(c, "eg2", row)
                 conn.commit()
         finally:
             conn.close()
@@ -67411,12 +67456,12 @@ async def _eg2_notify_scheduler():
             target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=21, second=0, microsecond=0)
             if now_jst >= target:
                 # 販売を止めても (EG2_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
-                if EG2_SALES_FROM:
-                    try:
+                try:
+                    if EG2_SALES_FROM or await asyncio.to_thread(_eiken_step_has_purchases, "eg2"):
                         sres = await asyncio.to_thread(_eg2_sync_from_stripe, 3, False)
                         log.info(f"[Eg2] stripe sync: {sres}")
-                    except Exception as _e:
-                        log.warning(f"[Eg2] stripe sync failed: {type(_e).__name__}")
+                except Exception as _e:
+                    log.warning(f"[Eg2] stripe sync failed: {type(_e).__name__}")
                 res = await asyncio.to_thread(_eg2_notify_due)
                 log.info(f"[Eg2] notify due: {res}")
                 target += timedelta(days=1)
@@ -67469,6 +67514,7 @@ def admin_eg2_purchases(authorization: Optional[str] = Header(None), x_cron_secr
     finally:
         conn.close()
     today = _winter_today()
+    buyers = _eg2_buyers(today)
     out, total = [], 0
     for r in rows:
         vu = str(r["view_until"] or "")[:10]
@@ -67477,7 +67523,7 @@ def admin_eg2_purchases(authorization: Optional[str] = Header(None), x_cron_secr
         out.append({"id": r["id"], "email": r["email"], "name": r["name"] or "", "plan": r["plan"] or "",
                     "plan_name": (EG2_PRODUCTS.get(r["plan"] or "") or {}).get("name") or (EG2_UPGRADE_NAME if r["plan"] == "eg2-upgrade" else r["plan"]),
                     "amount": int(r["amount"] or 0), "status": r["status"], "view_until": vu,
-                    "active": r["status"] == "paid" and bool(vu) and vu >= today,
+                    "active": r["status"] == "paid" and bool(vu) and vu >= today and r["email"] in buyers,   # 差額だけでは期間中にしない
                     "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
     return {"purchases": out, "paid_total": total, "on_sale": _eg2_on_sale(), "sales_from": EG2_SALES_FROM,
             "view_months": EG2_VIEW_MONTHS,
@@ -67502,7 +67548,7 @@ def admin_eg2_purchase_status(purchase_id: int, payload: Eg2PurchaseStatusIn, re
         raise HTTPException(status_code=400, detail="status は paid か refunded です")
     if vu:
         try:
-            datetime.strptime(vu, "%Y-%m-%d")
+            vu = datetime.strptime(vu, "%Y-%m-%d").strftime("%Y-%m-%d")   # 2027-7-1 → 2027-07-01 (文字の順で比べるため)
         except Exception:
             raise HTTPException(status_code=400, detail="view_until は YYYY-MM-DD です")
     conn = db()
@@ -67512,18 +67558,33 @@ def admin_eg2_purchase_status(purchase_id: int, payload: Eg2PurchaseStatusIn, re
         row = c.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        stopped, held = [], []
         new_st = st or row["status"]
         old_vu = str(row["view_until"] or "")[:10]
         new_vu = vu or old_vu
         c.execute("UPDATE eg2_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
-        if vu and old_vu:
+        if vu and old_vu and new_st == "paid":   # 止める行の期限を変えても、ほかの購入は動かさない
             # 通常コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「質問つき」だけ先に消える等)
             c.execute("UPDATE eg2_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
+        if new_st == "refunded" and row["plan"] == "eg2-std":
+            stopped = _eiken_step_settle_upgrades(c, "eg2", row)
+        if new_st == "paid" and row["status"] == "refunded" and row["plan"] == "eg2-std":
+            c.execute("SELECT id FROM eg2_purchases WHERE email = ? AND plan = 'eg2-upgrade' AND status = 'refunded' ORDER BY id", (row["email"],))
+            held = [r["id"] for r in c.fetchall()]
         conn.commit()
     finally:
         conn.close()
-    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    out = {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    if stopped:
+        out["stopped_upgrades"] = stopped
+        out["note"] = (f"上に乗せた差額 (購入 #{', #'.join(str(i) for i in stopped)}) の視聴も止めました。"
+                       f"差額の {EG2_PRICE_PLUS - EG2_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
+    if held:
+        # 返金済みの差額かもしれないので、自動では戻さない
+        out["held_upgrades"] = held
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
+    return out
 
 
 # ==========================================================================
