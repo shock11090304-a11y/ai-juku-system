@@ -64517,7 +64517,8 @@ KT_SALES_UNTIL = os.getenv("KT_SALES_UNTIL", "2028-01-31")   # 11-18 塾長が�
 KT_SITE_URL = os.getenv("KT_SITE_URL", WINTER_SITE_URL).rstrip("/")
 KT_PAGE = "kakomon"
 KT_DELIVERY_1 = "2026-12-05"   # 第1弾 (2026・2025)。11-18 塾長が確定 (申込ページも同じ値。ページは「予定」と書く)
-KT_DELIVERY_2 = "2026-12-26"   # 第2弾 (2024〜2021)。11-18 確定
+KT_DELIVERY_2 = "2026-12-26"   # 第2弾。12-21 から 2024年度英語R (KT_DELIVERY_2_KEYS) だけの配信日
+KT_DELIVERY_2_KEYS = ("kt-r-2024",)   # 12-21 塾長「日付を書かない」: ほかの 2024〜2021年度は delivery=None (準備ができた年度から順に配信・公開した日の朝にお知らせ)
 KT_SUBJECTS = {"kokugo": "国語", "r": "英語リーディング"}   # 並び = 視聴ページ・決済画面の並び (アンケートの順)
 KT_YEARS = [2026, 2025, 2024, 2023, 2022, 2021]
 KT_ON_SALE_YEARS = (2026, 2025)   # 1 年分をバラで売る年度 (第2弾の年度は配信のときに足す)
@@ -64528,7 +64529,7 @@ KT_COURSES = {}
 for _subj, _sname in KT_SUBJECTS.items():
     for _y in KT_YEARS:
         KT_COURSES[f"kt-{_subj}-{_y}"] = {"name": f"共通テスト過去問 {_sname} {_y}年度 本試験" + ("（第1日程）" if _y == 2021 else ""), "subject": _subj, "year": _y,
-                                          "delivery": KT_DELIVERY_1 if _y >= 2025 else KT_DELIVERY_2}
+                                          "delivery": KT_DELIVERY_1 if _y >= 2025 else (KT_DELIVERY_2 if f"kt-{_subj}-{_y}" in KT_DELIVERY_2_KEYS else None)}
 # 売るもの (sku) → {name, price, keys (見られる講座), subject}。並び = 決済画面の並び
 KT_PRODUCTS = {}
 for _subj, _sname in KT_SUBJECTS.items():
@@ -64978,7 +64979,8 @@ def _kt_checkout_impl(request: Request, body: bytes, family: str):
 
 def _kt_keys_text(keys: list) -> str:
     # 🏛 国公立 (delivery=None) は配信日が無い (公開済みの回から見られる)
-    return "".join(f"・{KT_COURSES[k]['name']}" + (f"（配信 {_winter_fmt_date(KT_COURSES[k]['delivery'])}〜）" if KT_COURSES[k]["delivery"] else "") + "\n"
+    return "".join(f"・{KT_COURSES[k]['name']}" + (f"（配信 {_winter_fmt_date(KT_COURSES[k]['delivery'])}〜）" if KT_COURSES[k]["delivery"]
+                                                   else ("（準備ができしだい配信）" if _kt_family(k) == "kt" else "")) + "\n"
                    for k in keys if k in KT_COURSES)
 
 
@@ -65102,7 +65104,7 @@ def _kt_webhook_record(session: dict) -> bool:
                 lines.append("問題冊子・解答用紙の PDF は、公開した各動画の「📄 教材（PDF）」から開けます。")
         elif ready:
             lines.append(f"すでに配信している動画（{len(ready)}本）は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
-                         "まだの年度は、配信日の朝にメールでお知らせします。")
+                         "まだの年度は、配信した日の朝にメールでお知らせします。")
         else:
             lines.append("動画は配信日から視聴ページに並びます。配信日の朝にメールでお知らせします。")
         if _lb != KK_LABEL and any(_kt_family(k) == "kk" for k in keys):

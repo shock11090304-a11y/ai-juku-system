@@ -272,8 +272,8 @@ def main():
     check("E2. 視聴ページに国公立の案内文 (me.kk)", 'id="kkNote"' in cv and "me.kk" in cv and "国公立大学の過去問" in cv)
     check("E2b. 視聴ページは登録前の回を「準備中」と出す (回の表・大問の番号で照合)", "video pending" in cv and "準備中" in cv and "winter[k].episodes" in cv)
     i = legal.find('id="tokusho-kokkoritsu"'); sec = legal[i:legal.find("</section>", i)]
-    check("E1b. 特商法の国公立の節: PDF を渡す・順次公開 (目安2026年12月5日)・返金の約束と「お渡しはありません」は消えた",
-          "問題冊子・解答用紙（英語は問題のみ）は、視聴ページ" in sec and "すべての回がそろう目安は2026年12月5日（土）" in sec and "公開されない回がある場合を含みます" not in sec and "お渡しはありません" not in sec, sec[:300])
+    check("E1b. 特商法の国公立の節: PDF を渡す・全163本公開中 (12-21)・返金の約束と「お渡しはありません」は消えた",
+          "問題冊子・解答用紙（英語は問題のみ）は、視聴ページ" in sec and "動画は全163本を公開しています" in sec and "目安" not in sec and "公開されない回がある場合を含みます" not in sec and "お渡しはありません" not in sec, sec[:300])
     ceo = read("ceo.html")
     check("E3. CEO の講座の選択肢に「国公立大学 過去問」の組", "国公立大学 過去問" in ceo and "/^kk-/.test(c.key)" in ceo)
     adm = client.get("/api/admin/course/videos", headers=ADMIN).json()

@@ -14895,7 +14895,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       var sel = document.getElementById('cvCourse');
       if (!list.length || sel.querySelector('optgroup[data-winter]')) return;
       var g = document.createElement('optgroup'); g.label = '冬期講習2026'; g.setAttribute('data-winter', '1');
-      list.forEach(function (c) { var o = document.createElement('option'); o.value = c.key; o.textContent = '❄️ ' + c.name + '（配信 ' + c.delivery + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); });
+      list.forEach(function (c) { var o = document.createElement('option'); o.value = c.key; o.textContent = '❄️ ' + c.name + '（配信 ' + (c.delivery || '日付未定') + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); });
       sel.appendChild(g);
     }
     // 📝 共通テスト過去問の講座 (kt-<科目>-<年度>) を講座の選択肢に足す (1 回だけ)。公開日は配信日にしておくと、その日の朝 8 時に購入者へまとめて知らせる
@@ -14908,7 +14908,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       list.forEach(function (c) {
         var o = document.createElement('option'); o.value = c.key;
         if (/^kk-/.test(c.key)) { o.textContent = '🏛 ' + c.name + '（購入 ' + c.active_members + ' 名）'; g2.appendChild(o); }
-        else { o.textContent = '📝 ' + c.name + '（配信 ' + c.delivery + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); }
+        else { o.textContent = '📝 ' + c.name + '（配信 ' + (c.delivery || '日付未定') + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); }
       });
       if (g.children.length) sel.appendChild(g);
       if (g2.children.length) sel.appendChild(g2);

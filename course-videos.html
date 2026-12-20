@@ -348,6 +348,8 @@
             }
           } else if (!b.videos.length && /^nm-/.test(k)) {   // 📚 教材の直販 (受け取りの用意ができたものだけ売るので、ふつうは出ない)
             html += '<div class="empty">教材のファイルを準備しています。お手数ですが、公式 LINE またはメールでお問い合わせください。</div>';
+          } else if (!b.videos.length && winter[k] && !winter[k].delivery && /^kt-/.test(k)) {   // 📝 共通テスト過去問の配信日の決まっていない年度 (12-21)
+            html += '<div class="empty">準備ができた年度から順に配信します。配信した日の朝にメールでお知らせします。</div>';
           } else if (!b.videos.length && winter[k] && !winter[k].delivery) {   // 📗 英検準2級講座 (配信日なし)
             html += '<div class="empty">動画の準備ができしだい、ここに並びます。お手数ですが、公式 LINE またはメールでお問い合わせください。</div>';
           } else if (!b.videos.length && winter[k]) {

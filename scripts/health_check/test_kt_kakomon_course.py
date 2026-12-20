@@ -124,7 +124,7 @@ def main():
           and a5["total"] == 10780 and len(a5["keys"]) == 7, a5)
     check("A6. 知らない sku は unknown・2024 の 1 年分はまだ売らない", P(["kt-r-2024", "zzz"])["unknown"] == ["kt-r-2024", "zzz"])
     check("A7. 配信日: 2026・2025 は第1弾・2024〜2021 は第2弾",
-          mod.KT_COURSES["kt-r-2025"]["delivery"] == mod.KT_DELIVERY_1 and mod.KT_COURSES["kt-kokugo-2021"]["delivery"] == mod.KT_DELIVERY_2
+          mod.KT_COURSES["kt-r-2025"]["delivery"] == mod.KT_DELIVERY_1 and mod.KT_COURSES["kt-kokugo-2021"]["delivery"] is None and mod.KT_COURSES["kt-r-2024"]["delivery"] == mod.KT_DELIVERY_2
           and mod.KT_DELIVERY_1 < mod.KT_DELIVERY_2)
     check("A8. 講座のキーは冬期講習・月額講座と重ならない",
           not (set(mod.KT_COURSES) & set(mod.COURSE_KEYS)) and not any(mod._winter_is_video_key(k) for k in mod.KT_COURSES))
@@ -207,7 +207,8 @@ def main():
     body0 = MAILS[0]["body"] if MAILS else ""
     check("C4. 案内メールは 1 通 (件名・年度ごとの講座名と配信日・合計・ログインリンク・視聴期限)", len(MAILS) == 1 and MAILS[0]["to"] == "buyer@example.invalid"
           and "共通テスト過去問 解説動画" in MAILS[0]["subject"] and "10,780円" in body0
-          and "共通テスト過去問 英語リーディング 2021年度 本試験（第1日程）（配信 12月26日（土）〜）" in body0
+          and "共通テスト過去問 英語リーディング 2021年度 本試験（第1日程）（準備ができしだい配信）" in body0
+          and "共通テスト過去問 英語リーディング 2024年度 本試験（配信 12月26日（土）〜）" in body0
           and "共通テスト過去問 国語 2026年度 本試験（配信 12月5日（土）〜）" in body0
           and "course-videos.html?t=" in body0 and "2028年3月31日（金）" in body0 and "冬期講習" not in body0, MAILS)
     welcome_link = [l for l in body0.splitlines() if "course-videos.html?t=" in l]
@@ -342,7 +343,7 @@ def main():
           and sorted(vids) == ["英語R 2026 第1〜4問", "英語R 2026 第5〜8問"], (me.status_code, vids))
     kt = me.json().get("kt") if me.status_code == 200 else None
     check("D4. /me に過去問の講座と配信日・視聴期限 (冬期講習の欄は空)", kt and [(w["key"], w["delivery"]) for w in kt][:3] == [("kt-kokugo-2026", "2026-12-05"), ("kt-r-2026", "2026-12-05"), ("kt-r-2025", "2026-12-05")]
-          and kt[-1] == {"key": "kt-r-2021", "name": "共通テスト過去問 英語リーディング 2021年度 本試験（第1日程）", "delivery": "2026-12-26"}
+          and kt[-1] == {"key": "kt-r-2021", "name": "共通テスト過去問 英語リーディング 2021年度 本試験（第1日程）", "delivery": None}
           and me.json().get("kt_view_until") == "2028-03-31" and me.json().get("winter") == [] and me.json().get("winter_view_until") is None, me.text[:400])
     set_today("2026-12-26")
     me2 = client.get("/api/course/me", headers=H)
@@ -463,7 +464,7 @@ def main():
     legal = read("legal.html")
     sec = legal.split('id="tokusho-kakomon"', 1)[1].split("</section>", 1)[0] if 'id="tokusho-kakomon"' in legal else ""
     check("H4. 特商法の表記の金額・視聴期限・配信日がサーバと同じ", sec and f"{mod.KT_PRICE_YEAR:,}円" in sec and f"{mod.KT_PRICE_SET6:,}円" in sec
-          and "2028年3月31日" in sec and "2026年12月5日" in sec and "2026年12月26日" in sec and mod.KT_VIEW_UNTIL == "2028-03-31"
+          and "2028年3月31日" in sec and "配信中" in sec and "2026年12月26日" in sec and "準備ができた年度から順に配信" in sec and mod.KT_VIEW_UNTIL == "2028-03-31"
           and mod.KT_DELIVERY_1 == "2026-12-05" and mod.KT_DELIVERY_2 == "2026-12-26" and 'href="#tokusho-kakomon"' in legal)
 
     # ---- G. 署名付き webhook (本体 /api/stripe/webhook) ----
