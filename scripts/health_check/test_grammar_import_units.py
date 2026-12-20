@@ -205,12 +205,14 @@ def main():
     n_math = sum(len(load_seed(u.strip().rsplit("/", 1)[-1])["questions"]) for u in (m.group(1).split(",") if m else []) if u.strip())
     check("ceo.html #mathPoolImportBtn の data-size がシードの問題数の合計と同じ",
           bool(m) and int(m.group(2)) == n_math, f"data-size={m.group(2) if m else None} seeds={n_math}")
+    # 準2級の4単元は書き下ろしを手元から取込 API で入れる (2026-12-20・seed-data に置かない)。ここに無い単元の在庫 0 は今までどおり落とす
+    HAND_LOADED = {"eiken": {"準2級 単語", "準2級 句動詞・熟語", "準2級 長文空所補充", "準2級 長文 内容一致"}}
     for subj in ("chugaku", "chugaku_math", "eiken"):
         got = api.units(subj)
         names = [u["unit"] for u in got]
         # 在庫 0 の単元も並ぶので、名前の一致だけでは「何も入っていない」でも通る → どの単元にも在庫があることも見る
-        check(f"{subj}: 取込後の単元一覧が _GRAMMAR_SUBJECT_UNIT_ORDER と完全一致 (余分な単元なし・どの単元にも在庫あり)",
-              names == ORDER[subj] and all(u.get("total") for u in got),
+        check(f"{subj}: 取込後の単元一覧が _GRAMMAR_SUBJECT_UNIT_ORDER と完全一致 (余分な単元なし・手元から入れる単元のほかは在庫あり)",
+              names == ORDER[subj] and {u["unit"] for u in got if not u.get("total")} == HAND_LOADED.get(subj, set()),
               f"extra={[u for u in names if u not in ORDER[subj]]} empty={[u['unit'] for u in got if not u.get('total')]}")
 
     print("\n[2] 知らない単元名 (綴り違い) の問題は入れずに errors + unknown_units / warning")
