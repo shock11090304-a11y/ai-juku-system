@@ -66123,7 +66123,7 @@ def admin_ep2_purchase_status(purchase_id: int, payload: Ep2PurchaseStatusIn, re
     if held:
         # 返金済みの差額かもしれないので、自動では戻さない
         out["held_upgrades"] = held
-        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid を送ると質問つきに戻ります。"
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
     return out
 
 
@@ -66831,7 +66831,7 @@ def admin_ep1_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, re
     if held:
         # 返金済みの差額かもしれないので、自動では戻さない
         out["held_upgrades"] = held
-        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid を送ると質問つきに戻ります。"
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
     return out
 
 
@@ -67531,7 +67531,7 @@ def admin_eg2_purchase_status(purchase_id: int, payload: Eg2PurchaseStatusIn, re
     if held:
         # 返金済みの差額かもしれないので、自動では戻さない
         out["held_upgrades"] = held
-        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid を送ると質問つきに戻ります。"
+        out["note"] = f"差額の購入 (#{', #'.join(str(i) for i in held)}) は止まったままです。Stripe で返金していなければ、その番号にも status=paid と view_until={new_vu} を送ると質問つきに戻ります。"
     return out
 
 

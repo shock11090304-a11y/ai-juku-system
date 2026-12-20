@@ -481,9 +481,12 @@ def main():
     rec("cs_b1", em, "eg2-std", S_); rec("cs_b2", em, "eg2-upgrade", U_, base_until="2027-07-02")
     def put(sid, **kw):
         return client.post(f"/api/admin/eg2/purchases/{pid(sid)}/status", headers=ADMIN, json=kw)
-    stop("cs_b1"); rb = put("cs_b1", status="paid").json(); b_mid = ac(em); put("cs_b2", status="paid")
-    check("R8. 誤って止めた通常コースを戻すと、止まったままの差額の番号を知らせる・戻せる", rb.get("held_upgrades") == [pid("cs_b2")] and "止まったまま" in rb.get("note", "")
-          and b_mid == {"until": "2027-07-02", "plus": False} and ac(em) == {"until": "2027-07-02", "plus": True}, (rb, b_mid, ac(em)))
+    stop("cs_b1"); rb = put("cs_b1", status="paid", view_until="2027-09-01").json(); b_mid = ac(em); put("cs_b2", status="paid", view_until="2027-09-01")
+    check("R8. 誤って止めた通常コースを戻すと、止まったままの差額の番号を知らせる・戻せる", rb.get("held_upgrades") == [pid("cs_b2")] and "view_until=2027-09-01" in rb.get("note", "")
+          and b_mid == {"until": "2027-09-01", "plus": False} and ac(em) == {"until": "2027-09-01", "plus": True}, (rb, b_mid, ac(em)))
+    set_today("2027-08-01")
+    check("R8b. 期限を変えて戻しても、質問つきは新しい期限まで続く", ac(em) == {"until": "2027-09-01", "plus": True}, ac(em))
+    set_today("2027-02-02")
     em = "short@example.invalid"
     rec("cs_h1", em, "eg2-std", S_); rec("cs_h2", em, "eg2-upgrade", U_, base_until="2027-07-01")
     put("cs_h1", view_until="2027-01-31")
