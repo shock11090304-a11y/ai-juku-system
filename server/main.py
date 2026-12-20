@@ -68028,23 +68028,25 @@ def _rs1_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
 
 
 def _rs1_settle_upgrades(c, row) -> list:
-    """動画コースの行 row を止めたとき、その上に乗せた差額 (同じメール・同じ期限) を整える。止めた行の id を返す。
-    ほかに期間中の動画コースが残っていれば (二重払いの片方だけの返金)、差額は生かして期限だけ残った動画コースに合わせる。"""
-    c.execute("SELECT id, view_until FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'paid' AND view_until = ?",
-              (row["email"], row["view_until"]))
-    ups = [r["id"] for r in c.fetchall()]
-    if not ups:
-        return []
+    """動画コースの行 row を止めたとき、同じメールの期間中の差額 (添削つきへの切りかえ) を整える。止めた行の id を返す。
+    ほかに期間中の動画コースが残っていれば差額は生かし、期限が残った動画コースを超えないようにする。無ければ全部止める。
+    ★差額は「同じ期限」で探さない (延長・二重払いで期限がずれると、動画コースが無いのに差額だけで見られてしまう)。"""
+    today = _winter_today()
+    c.execute("SELECT id, view_until FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'paid' AND view_until >= ?",
+              (row["email"], today))
+    ups = [(r["id"], str(r["view_until"])[:10]) for r in c.fetchall()]
     c.execute("SELECT MAX(view_until) AS vu FROM rs1_purchases WHERE email = ? AND plan = 'rs1-std' AND status = 'paid' AND id <> ?",
               (row["email"], row["id"]))
     left = c.fetchone()
     keep = str((left["vu"] if left else "") or "")[:10]
-    for uid in ups:
-        if keep and keep >= _winter_today():
-            c.execute("UPDATE rs1_purchases SET view_until = ? WHERE id = ?", (min(keep, str(row["view_until"])[:10]), uid))
-        else:
-            c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
-    return [] if keep and keep >= _winter_today() else ups
+    if keep >= today:
+        for uid, vu in ups:
+            if vu > keep:
+                c.execute("UPDATE rs1_purchases SET view_until = ? WHERE id = ?", (keep, uid))
+        return []
+    for uid, _vu in ups:
+        c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+    return [uid for uid, _vu in ups]
 
 
 def _rs1_on_refund(charge: dict) -> dict:
@@ -68309,11 +68311,12 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
             raise HTTPException(status_code=404, detail="購入記録が見つかりません")
         if pn and row["plan"] != "rs1-plus":
             raise HTTPException(status_code=400, detail="動画コースに変えられるのは rs1-plus の購入だけです")
+        stopped = []
         new_st = st or row["status"]
         old_vu = str(row["view_until"] or "")[:10]
         new_vu = vu or old_vu
         c.execute("UPDATE rs1_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
-        if vu and old_vu:
+        if vu and old_vu and new_st == "paid":   # 止める行の期限を変えても、ほかの購入は動かさない
             # 動画コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「添削つき」だけ先に消える等)
             c.execute("UPDATE rs1_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
@@ -68321,11 +68324,15 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
             c.execute("UPDATE rs1_purchases SET plan = 'rs1-std', amount = ? WHERE id = ?",
                       (max(0, int(row["amount"] or 0) - (RS1_PRICE_PLUS - RS1_PRICE_STD)), int(purchase_id)))
         if new_st == "refunded" and row["plan"] == "rs1-std":
-            _rs1_settle_upgrades(c, {"id": row["id"], "email": row["email"], "view_until": new_vu})
+            stopped = _rs1_settle_upgrades(c, row)
         conn.commit()
     finally:
         conn.close()
-    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    out = {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+    if stopped:
+        out["stopped_upgrades"] = stopped
+        out["note"] = f"上に乗せた差額 (購入 #{', #'.join(str(i) for i in stopped)}) の視聴も止めました。差額の {RS1_PRICE_PLUS - RS1_PRICE_STD:,} 円は Stripe で別に返金してください。"
+    return out
 
 
 # ==========================================================================

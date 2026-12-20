@@ -465,7 +465,28 @@ def main():
     em = "adm@example.invalid"
     rec("cs_a1", em, "rs1-std", 9800); rec("cs_a2", em, "rs1-upgrade", 5000, base_until="2028-02-02")
     ra_ = client.post(f"/api/admin/rs1/purchases/{pid('cs_a1')}/status", headers=ADMIN, json={"status": "refunded"})
-    check("R3. 管理 API で動画コースを止めても差額が残らない", ra_.status_code == 200 and not mod._rs1_access(em)["until"], mod._rs1_access(em))
+    check("R3. 管理 API で動画コースを止めても差額が残らない・差額の返金を案内", ra_.status_code == 200 and "5,000 円" in ra_.json().get("note", "") and not mod._rs1_access(em)["until"], mod._rs1_access(em))
+    def stop(sid, **kw):
+        return client.post(f"/api/admin/rs1/purchases/{pid(sid)}/status", headers=ADMIN, json=dict(status="refunded", **kw))
+    em = "ext@example.invalid"
+    set_today("2027-02-01"); rec("cs_e1x", em, "rs1-std", 9800); rec("cs_e2x", em, "rs1-upgrade", 5000, base_until="2028-02-01")
+    set_today("2027-06-01"); rec("cs_e3x", em, "rs1-std", 9800)
+    refund("cs_e1x", 9800); mid = mod._rs1_access(em); refund("cs_e3x", 9800)
+    check("R3a. 延長のあと、もと→延長の順に返金 → 差額だけ残らない", mid == {"until": "2028-06-01", "plus": True} and mod._rs1_access(em) == {"until": "", "plus": False}, (mid, mod._rs1_access(em)))
+    em = "late2@example.invalid"
+    set_today("2027-02-01"); rec("cs_l1", em, "rs1-std", 9800)
+    set_today("2027-02-02"); rec("cs_l2", em, "rs1-std", 9800)
+    refund("cs_l2", 9800); rec("cs_l3", em, "rs1-upgrade", 5000, base_until="2028-02-02"); refund("cs_l1", 9800); refund("cs_l1", 9800)
+    check("R3b. 返金のあとに差額の記録が届いても、動画コースが無くなれば止まる (再送でも同じ)", not mod._rs1_access(em)["until"], mod._rs1_access(em))
+    em = "same@example.invalid"
+    rec("cs_s1x", em, "rs1-std", 9800); rec("cs_s2x", em, "rs1-std", 9800); rec("cs_s3x", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    stop("cs_s2x", view_until="2027-01-31")
+    check("R3c. 同じ日の二重払いの片方を、過去の期限と一緒に止めても、残りはそのまま", mod._rs1_access(em) == {"until": "2028-02-02", "plus": True}, mod._rs1_access(em))
+    em = "diff@example.invalid"
+    set_today("2027-02-01"); rec("cs_f1x", em, "rs1-std", 9800)
+    set_today("2027-02-02"); rec("cs_f2x", em, "rs1-std", 9800); rec("cs_f3x", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    stop("cs_f2x", view_until="2027-01-31")
+    check("R3d. 別の日の二重払いでも同じ (期限は残った方)", mod._rs1_access(em) == {"until": "2028-02-01", "plus": True}, mod._rs1_access(em))
     em = "down@example.invalid"
     rec("cs_w1", em, "rs1-plus", 14800)
     n_p = mod._rs1_plus_count()
