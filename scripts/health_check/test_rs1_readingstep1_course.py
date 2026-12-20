@@ -294,6 +294,8 @@ def main():
     sf = mod.RS1_SALES_FROM; mod.RS1_SALES_FROM = ""
     check("S4. 受付の日が空なら status も閉", client.get("/api/rs1/status").json()["on_sale"] is False)
     mod.RS1_SALES_FROM = sf
+    legal_ = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "legal.html"), encoding="utf-8").read()
+    check("S4b. 添削つきの上限の既定は 10 名・特商法にも同じ人数", mod.RS1_PLUS_CAP == 10 and "添削つきコースは先着10名です" in legal_, mod.RS1_PLUS_CAP)
     mod.RS1_PLUS_CAP = 2
     t1 = int(time.time())
     ok_ = post_form({"course": "rs1-plus", "email": "cap1@example.invalid"})

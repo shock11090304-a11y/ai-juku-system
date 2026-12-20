@@ -67535,7 +67535,7 @@ def admin_eg2_purchase_status(purchase_id: int, payload: Eg2PurchaseStatusIn, re
 #   ★RS1_SALES_FROM (JST の日付) が空なら決済の入口は閉じたまま。入っていても、全8回が公開されるまで開かない。
 #   - コースは 2 つ: 動画コース (rs1-std) と 添削つきコース (rs1-plus: 記述答案の添削 RS1_CORR 回)。公式LINEでの質問は両方に付く。
 #   - 動画コースの視聴期間中に添削つきを選んだら、差額だけ払う (期限は今の期限のまま)。
-#   - 添削つきの人数の上限 RS1_PLUS_CAP (環境変数)。0 = 上限なし。塾長の決定待ち (2026-12-20)。
+#   - 添削つきの人数の上限 RS1_PLUS_CAP (環境変数・既定 10)。0 = 上限なし。2026-12-20 塾長決定: 先着10名 (legal.html・申込ページと同じ値)。
 #   - 第2段・第3段は売るときに別の講座として足す (この講座の購入では見られない)。
 #   - metadata.system = juku-payment-readingstep1。月謝アプリの Stripe 取込はこのタグも除外する (payment/app.js)。
 RS1_SYSTEM_TAG = "juku-payment-readingstep1"
@@ -67552,10 +67552,10 @@ RS1_PRICE_PLUS = 14800    # 2026-12-20 塾長決定 (ハブの選択式)
 RS1_CORR = 4              # 2026-12-20 塾長決定: 添削つきの記述答案の添削の回数
 RS1_TOTAL_VIDEOS = 8      # 第1段の回の数 (1回1本)
 try:
-    RS1_PLUS_CAP = max(0, int(os.getenv("RS1_PLUS_CAP", "0") or 0))   # 添削つきの人数の上限 (先着・支払った人の数)。0 = 上限なし
+    RS1_PLUS_CAP = max(0, int(os.getenv("RS1_PLUS_CAP", "10") or 10))   # 添削つきの人数の上限 (先着・支払った人の数・2026-12-20 塾長決定 10名)。0 = 上限なし
 except ValueError:
-    RS1_PLUS_CAP = 0
-    log.error("[rs1] RS1_PLUS_CAP が数字ではありません — 上限なしで動いています")
+    RS1_PLUS_CAP = 10
+    log.error("[rs1] RS1_PLUS_CAP が数字ではありません — 先着10名で動いています")
 # 売るもの (sku) → {name, price, plus}。並び = 申込ページの並び
 RS1_PRODUCTS = {
     "rs1-std": {"name": "動画コース（動画8本＋テキスト＋授業ノート＋LINEで質問）", "price": RS1_PRICE_STD, "plus": False},
