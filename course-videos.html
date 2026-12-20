@@ -78,7 +78,7 @@
     <section id="loginView" class="card" hidden>
       <h2>ログイン</h2>
       <div class="alert" id="topMsg" hidden></div>
-      <p class="muted">月額講座（英文解釈／英文法／共通テスト対策）・冬期講習2026・共通テスト過去問の解説動画・国公立大学の過去問の解説動画・難関大 構文で読む英文解釈・高校数学 文系の基礎講座・英検2級 3か月合格ステップアップ講座・英検準1級 4か月ステップアップ講座・英検準2級 ステップアップ講座をお申し込みの方と、塾HPでPDF教材を購入した方専用のページです。</p>
+      <p class="muted">月額講座（英文解釈／英文法／共通テスト対策）・冬期講習2026・共通テスト過去問の解説動画・国公立大学の過去問の解説動画・難関大 構文で読む英文解釈・過去問で段階を上げる英語長文・高校数学 文系の基礎講座・英検2級 3か月合格ステップアップ講座・英検準1級 4か月ステップアップ講座・英検準2級 ステップアップ講座をお申し込みの方と、塾HPでPDF教材を購入した方専用のページです。</p>
       <p class="muted" style="margin-top:0.4rem;">お支払い時（決済画面）のメールアドレスを入力してください。ログイン用のリンクをメールでお送りします（パスワードは不要です）。</p>
       <form id="loginForm" style="margin-top:0.9rem;">
         <label for="email">メールアドレス</label>
@@ -127,6 +127,7 @@
         <p class="muted" id="hm1Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="hm2Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="ejNote" hidden style="margin-top:0.4rem;"></p>
+        <p class="muted" id="rs1Note" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="spNote" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" id="nmNote" hidden style="margin-top:0.4rem;"></p>
         <p class="muted" style="margin-top:0.4rem;">このページはブックマークかホーム画面への追加をおすすめします（同じブラウザなら 30 日間、次回からメールなしで開けます）。</p>
@@ -248,6 +249,8 @@
         (me.hm2 || []).forEach(function (w) { winter[w.key] = w; });
         // 📘 難関大 英文解釈 (me.ej): 第1回から順 (古い順) に並べる
         (me.ej || []).forEach(function (w) { winter[w.key] = w; });
+        // 📙 過去問で段階を上げる英語長文 第1段 (me.rs1): 第1回から順 (古い順) に並べる
+        (me.rs1 || []).forEach(function (w) { winter[w.key] = w; });
         // 📚 教材の直販 (me.nm): PDF は「📄 教材（PDF）」から。登録順 (古い順) に並べる
         (me.nm || []).forEach(function (w) { winter[w.key] = w; });
         // 🧮 科目の月額プラン (me.sp): 講座の順 (古い順) に並べ、題の頭の【…】ごとにまとめる。英語の月額講座の「毎週月曜」の案内は出さない
@@ -297,6 +300,10 @@
         $('ejNote').hidden = !(me.ej || []).length;
         if ((me.ej || []).length) {
           $('ejNote').textContent = '難関大 構文で読む英文解釈の動画は、第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、その回のテキストの PDF（本文と設問・解答用紙・解答解説）を開けます。先に本文と設問を自分で解いてから動画をご覧ください。視聴は ' + fmtDateJpY(me.ej_view_until) + ' までです。';
+        }
+        $('rs1Note').hidden = !(me.rs1 || []).length;
+        if ((me.rs1 || []).length) {
+          $('rs1Note').textContent = '過去問で段階を上げる英語長文 第1段の動画は、第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、その回のテキストと授業ノートの PDF を開けます。先に「本文と設問」を時間を計って解いてから動画をご覧ください。分からない所は公式 LINE で質問できます（2営業日以内に返信）。視聴は ' + fmtDateJpY(me.rs1_view_until) + 'までです。';
         }
         $('nmNote').hidden = !(me.nm || []).length;
         if ((me.nm || []).length) {

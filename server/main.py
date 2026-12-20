@@ -2363,6 +2363,24 @@ def init_db():
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_eg2_purchases_session ON eg2_purchases(session_id);
     CREATE INDEX IF NOT EXISTS idx_eg2_purchases_email ON eg2_purchases(email);
+    -- 📙 過去問で段階を上げる英語長文 第1段 (単発の買い切り・/api/rs1/checkout・2026-12-20) の購入記録。eg2_purchases と同じ形。
+    --   plan = rs1-std / rs1-plus / rs1-upgrade。view_until = 視聴期限 (支払い日+RS1_VIEW_MONTHS か月)。student_id 列なし。
+    CREATE TABLE IF NOT EXISTS rs1_purchases (
+        id {pk},
+        session_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT DEFAULT '',
+        plan TEXT DEFAULT '',
+        amount INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'paid',
+        app_id TEXT DEFAULT '',
+        livemode INTEGER DEFAULT 1,
+        paid_at TIMESTAMP,
+        view_until TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_rs1_purchases_session ON rs1_purchases(session_id);
+    CREATE INDEX IF NOT EXISTS idx_rs1_purchases_email ON rs1_purchases(email);
     -- 📘 難関大 構文で読む英文解釈 (単発の買い切り・/api/ej/checkout・2026-12-15) の購入記録。
     --   plan = ej-std。view_until = 視聴期限 (JST の日付・支払い日+EJ_VIEW_MONTHS か月)。student_id 列なし。
     CREATE TABLE IF NOT EXISTS ej_purchases (
@@ -4340,6 +4358,11 @@ async def _start_background_tasks():
         task = asyncio.create_task(_eg2_notify_scheduler())
         _BACKGROUND_TASKS.append(task)
         log.info("[Startup] Eiken grade-2 course notify scheduler launched")
+    # 📙 英語長文 第1段のお知らせ (毎日 JST 8:27・購入者がいなければ何も送らない)。RS1_NOTIFY_ENABLED=0 で止める
+    if os.getenv("RS1_NOTIFY_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"):
+        task = asyncio.create_task(_rs1_notify_scheduler())
+        _BACKGROUND_TASKS.append(task)
+        log.info("[Startup] Reading step 1 course notify scheduler launched")
     # 📘 難関大 英文解釈のお知らせ (毎日 JST 8:18・購入者がいなければ何も送らない)。EJ_NOTIFY_ENABLED=0 で止める
     if os.getenv("EJ_NOTIFY_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"):
         task = asyncio.create_task(_ej_notify_scheduler())
@@ -36041,7 +36064,7 @@ def stripe_webhook(
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="kt purchase record failed (Stripe will retry)")
         _ep_rec = {EP2_SYSTEM_TAG: _ep2_webhook_record, EP1_SYSTEM_TAG: _ep1_webhook_record, EG2_SYSTEM_TAG: _eg2_webhook_record, HM1_SYSTEM_TAG: _hm1_webhook_record,
-                   HM2_SYSTEM_TAG: _hm2_webhook_record, NM_SYSTEM_TAG: _nm_webhook_record, EJ_SYSTEM_TAG: _ej_webhook_record}.get(_meta_system)   # 英検・数学・教材・英文解釈
+                   HM2_SYSTEM_TAG: _hm2_webhook_record, NM_SYSTEM_TAG: _nm_webhook_record, EJ_SYSTEM_TAG: _ej_webhook_record, RS1_SYSTEM_TAG: _rs1_webhook_record}.get(_meta_system)   # 英検・数学・教材・英文解釈
         if _ep_rec and session.get("payment_status") in ("paid", "no_payment_required"):
             if not _ep_rec(session):
                 _stripe_event_forget(event_id)
@@ -36762,6 +36785,15 @@ def stripe_webhook(
                 _refund_fail_alert("英検2級講座", event_id, charge, _eg2_re)
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="eg2 refund handling failed (Stripe will retry)")
+        if ((charge.get("metadata") or {}).get("system") or "").strip() == RS1_SYSTEM_TAG:
+            # 📙 英語長文 第1段の返金 → 視聴を止める (失敗は 500 で再送)
+            try:
+                _rs1_on_refund(charge)
+            except Exception as _rs1_re:
+                log.error(f"[rs1] refund handling failed: {type(_rs1_re).__name__}: {str(_rs1_re)[:200]}")
+                _refund_fail_alert("英語長文 第1段", event_id, charge, _rs1_re)
+                _stripe_event_forget(event_id)
+                raise HTTPException(status_code=500, detail="rs1 refund handling failed (Stripe will retry)")
         if ((charge.get("metadata") or {}).get("system") or "").strip() == EJ_SYSTEM_TAG:
             # 📘 難関大 英文解釈の返金 → 視聴を止める (失敗は 500 で再送)
             try:
@@ -62179,7 +62211,7 @@ COURSE_NOTIFY_INLINE_MAX = 15   # これを超える宛先はバックグラウ�
 def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = False) -> list:
     """お知らせの宛先 = その講座の有効受講者。resend_all=False なら、この動画をまだ受け取っていない人だけ。
     ❄️ 冬期講習の講座 (w26-…) は、その講座を買った人 (paid・視聴期間内) が宛先。"""
-    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY) or _nm_is_key(course_key):
+    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) or _nm_is_key(course_key):
         buyers = (_winter_buyers() if _winter_is_video_key(course_key) else _ep2_buyers() if course_key == EP2_COURSE_KEY
                   else _nm_buyers() if _nm_is_key(course_key)
                   else _ep1_buyers() if course_key == EP1_COURSE_KEY
@@ -62187,6 +62219,7 @@ def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = Fa
                   else _hm1_buyers() if course_key == HM1_COURSE_KEY
                   else _hm2_buyers() if course_key == HM2_COURSE_KEY
                   else _ej_buyers() if course_key == EJ_COURSE_KEY
+                  else _rs1_buyers() if course_key == RS1_COURSE_KEY
                   else _kt_buyers())   # 📝 過去問は kt_purchases・📗 英検準2級は ep2_purchases・準1級は ep1_purchases の購入者
         done = set()
         if not resend_all:
@@ -62649,7 +62682,7 @@ def course_login_request(payload: CourseLoginRequest, request: Request):
             return generic
     member = _course_member_refresh(email)
     if not member and (_winter_keys_for_email(email) or _kt_keys_for_email(email) or _ep2_keys_for_email(email)
-                       or _ep1_keys_for_email(email) or _eg2_keys_for_email(email) or _hm1_keys_for_email(email) or _hm2_keys_for_email(email) or _ej_keys_for_email(email)
+                       or _ep1_keys_for_email(email) or _eg2_keys_for_email(email) or _hm1_keys_for_email(email) or _hm2_keys_for_email(email) or _ej_keys_for_email(email) or _rs1_keys_for_email(email)
                        or _nm_keys_for_email(email)):
         member = _winter_ensure_member(email)   # ❄️📝 講習・過去問の購入はあるのに行が無い (記録の途中で落ちた等) → ここで用意
     member = _course_member_with_access(member)
@@ -62782,6 +62815,8 @@ def course_me(authorization: Optional[str] = Header(None)):
             # 📘 難関大 英文解釈: 視聴期限は人ごと
             "ej": [{"key": k, "name": _course_key_name(k)} for k in (member.get("ej") or [])],
             "ej_view_until": (member.get("ej_until") or None) if member.get("ej") else None,
+            "rs1": [{"key": k, "name": _course_key_name(k)} for k in (member.get("rs1") or [])],
+            "rs1_view_until": (member.get("rs1_until") or None) if member.get("rs1") else None,
             # 📚 教材の直販: 買った教材 (PDF だけの行は youtube_id が空)
             "nm": [{"key": k, "name": _course_key_name(k)} for k in (member.get("nm") or [])],
             "nm_view_until": NM_VIEW_UNTIL if member.get("nm") else None,
@@ -62796,7 +62831,7 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     _check_rate_limit_ip(request, bucket="course_admin", limit=60, window=60)
     _verify_admin_required(authorization)
     key = (payload.course_key or "").strip()
-    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY) and not _nm_is_key(key):
+    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) and not _nm_is_key(key):
         raise HTTPException(status_code=400, detail="講座の指定が不正です")
     title = _sanitize_text(payload.title, 200)
     if not title:
@@ -62831,7 +62866,7 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     finally:
         conn.close()
     result = {"ok": True, "id": vid, "youtube_id": yid, "publish_date": pub, "notified": None}
-    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY) or _nm_is_key(key)) and payload.notify is False:
+    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) or _nm_is_key(key)) and payload.notify is False:
         # ❄️📝 「知らせる」を外して登録した講習・過去問の動画は、配信日の朝のまとめでも知らせない (印を台帳に残す)
         try:
             _winter_mark_noticed(_WINTER_NOAUTO, [vid])
@@ -62905,12 +62940,17 @@ def admin_course_video_list(authorization: Optional[str] = Header(None)):
         _ejb = _ej_buyers()
     except Exception:
         _ejb = {}
+    try:
+        _rs1b = _rs1_buyers()
+    except Exception:
+        _rs1b = {}
     ep2_courses = [{"key": EP2_COURSE_KEY, "name": EP2_COURSE_NAME, "active_members": len(_eb)},
                    {"key": EG2_COURSE_KEY, "name": EG2_COURSE_NAME, "active_members": len(_eg2b)},   # 📗 2級も同じ欄に (準2級→2級→準1級の順)
                    {"key": EP1_COURSE_KEY, "name": EP1_COURSE_NAME, "active_members": len(_e1b)},   # 📗 準1級も同じ欄に
                    {"key": HM1_COURSE_KEY, "name": HM1_COURSE_NAME, "active_members": len(_h1b)},   # 📐 数学の見放題パスも同じ欄に
                    {"key": HM2_COURSE_KEY, "name": HM2_COURSE_NAME, "active_members": len(_h2b)},   # 📐 数学の演習パスも
-                   {"key": EJ_COURSE_KEY, "name": EJ_COURSE_NAME, "active_members": len(_ejb)}]   # 📘 難関大 英文解釈も
+                   {"key": EJ_COURSE_KEY, "name": EJ_COURSE_NAME, "active_members": len(_ejb)},   # 📘 難関大 英文解釈も
+                   {"key": RS1_COURSE_KEY, "name": RS1_COURSE_NAME, "active_members": len(_rs1b)}]   # 📙 英語長文 第1段も
     try:
         _nmb = _nm_buyers()
     except Exception:
@@ -63046,6 +63086,10 @@ def admin_course_members(authorization: Optional[str] = Header(None)):
         _ejb = _ej_buyers()
     except Exception:
         _ejb = {}
+    try:
+        _rs1b = _rs1_buyers()
+    except Exception:
+        _rs1b = {}
     for m in members:
         m["course_names"] = [COURSE_KEYS[k] for k in m["courses"]]
         _wk = (_wb.get(m["email"]) or {}).get("keys") or set()
@@ -63069,6 +63113,9 @@ def admin_course_members(authorization: Optional[str] = Header(None)):
         _eju = (_ejb.get(m["email"]) or {}).get("until") or ""
         if _eju:
             m["ep2_names"].append(f"{EJ_COURSE_NAME}（{_eju}まで）")   # 📘 難関大 英文解釈も
+        _rs1u = (_rs1b.get(m["email"]) or {}).get("until") or ""
+        if _rs1u:
+            m["ep2_names"].append(f"{RS1_COURSE_NAME}（{_rs1u}まで）")   # 📙 英語長文 第1段も
         m["ending_list"] = [{"key": k, "name": COURSE_KEYS[k], "end": m["ending"][k]} for k in m["courses"] if k in m["ending"]]
     return {"members": members, "notify_toggle": _table_has_column("course_members", "notify_off")}
 
@@ -63319,6 +63366,8 @@ def _course_key_name(key: str) -> str:
         return EP1_COURSE_NAME
     if key == EG2_COURSE_KEY:
         return EG2_COURSE_NAME
+    if key == RS1_COURSE_KEY:
+        return RS1_COURSE_NAME
     if key == HM1_COURSE_KEY:
         return HM1_COURSE_NAME
     if key == HM2_COURSE_KEY:
@@ -63765,17 +63814,20 @@ def _course_member_with_access(member: Optional[dict]) -> Optional[dict]:
     _eja = _ej_access(member["email"])   # 📘 難関大 英文解釈 (期限は人ごと)
     member["ej"] = [EJ_COURSE_KEY] if _eja["until"] else []
     member["ej_until"] = _eja["until"]
+    _rs1a = _rs1_access(member["email"])   # 📙 英語長文 第1段 (期限は人ごと)
+    member["rs1"] = [RS1_COURSE_KEY] if _rs1a["until"] else []
+    member["rs1_until"] = _rs1a["until"]
     member["nm"] = _nm_keys_for_email(member["email"])   # 📚 教材の直販
     # 🧮 科目の月額プラン: 通塾生のオプションの人 (塾長が CEO で付けた) は全科目パスと同じ科目が見られる。
     #   ★すでに月額で同じ科目を契約していれば、そちらに任せて重ねない (視聴ページに同じ講座が 2 回出ないように)
     member["spg"] = [k for k in _sp_grant_keys(member["email"]) if k not in (member["courses"] if member["status"] == "active" else [])]
-    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["eg2"] or member["hm1"] or member["hm2"] or member["ej"] or member["nm"] or member["spg"]:
+    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["eg2"] or member["hm1"] or member["hm2"] or member["ej"] or member["rs1"] or member["nm"] or member["spg"]:
         return member
     return None
 
 
 def _course_member_all_keys(member: dict) -> list:
-    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("nm") or []) + list(member.get("spg") or [])
+    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("rs1") or []) + list(member.get("nm") or []) + list(member.get("spg") or [])
 
 
 def _winter_buyers() -> dict:
@@ -67467,6 +67519,769 @@ def admin_eg2_purchase_status(purchase_id: int, payload: Eg2PurchaseStatusIn, re
         if vu and old_vu:
             # 通常コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「質問つき」だけ先に消える等)
             c.execute("UPDATE eg2_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
+                      (new_vu, row["email"], old_vu, int(purchase_id)))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+
+
+# ==========================================================================
+# 📙 過去問で段階を上げる英語長文 第1段 (動画 全8回・単発の買い切り・2026-12-20 販売の下書き)
+#   英検2級講座 (eg2) の2コース・差額の切りかえを写し、難関大 英文解釈 (ej) の「回の番号で数える」「12か月」「受付の状況を返す入口」を合わせた。
+#   流れ: 申込ページ (Netlify の reading-step1.html・生成元は塾長のデスクトップの build_readingstep1_form.py)
+#   → POST /api/rs1/checkout → Stripe Checkout (mode=payment・1 回) → 本体 webhook が rs1_purchases に記録してログインリンクを送る → 視聴ページ。
+#   ★金額の正はここ (RS1_PRODUCTS)。申込ページ・特商法の表示は同じ値 (値を変えるときは全部)。
+#   ★RS1_SALES_FROM (JST の日付) が空なら決済の入口は閉じたまま。入っていても、全8回が公開されるまで開かない。
+#   - コースは 2 つ: 動画コース (rs1-std) と 添削つきコース (rs1-plus: 記述答案の添削 RS1_CORR 回)。公式LINEでの質問は両方に付く。
+#   - 動画コースの視聴期間中に添削つきを選んだら、差額だけ払う (期限は今の期限のまま)。
+#   - 添削つきの人数の上限 RS1_PLUS_CAP (環境変数)。0 = 上限なし。塾長の決定待ち (2026-12-20)。
+#   - 第2段・第3段は売るときに別の講座として足す (この講座の購入では見られない)。
+#   - metadata.system = juku-payment-readingstep1。月謝アプリの Stripe 取込はこのタグも除外する (payment/app.js)。
+RS1_SYSTEM_TAG = "juku-payment-readingstep1"
+RS1_LABEL = "過去問で段階を上げる英語長文 第1段"
+RS1_COURSE_KEY = "rs1-step"
+RS1_COURSE_NAME = "過去問で段階を上げる英語長文 第1段（全8回）"
+RS1_LINE_WORD = "英語長文 第1段"   # 公式LINEの最初のメッセージの合言葉
+RS1_VIEW_MONTHS = 12      # 2026-12-20 塾長 (ハブ経由): お支払いの日から12か月
+RS1_SALES_FROM = os.getenv("RS1_SALES_FROM", "").strip()   # 例 "2027-01-10"。空 = 販売前 (決済画面を作らない)
+RS1_SITE_URL = os.getenv("RS1_SITE_URL", WINTER_SITE_URL).rstrip("/")
+RS1_PAGE = "reading-step1"
+RS1_PRICE_STD = 9800      # 2026-12-20 塾長決定 (ハブの選択式)
+RS1_PRICE_PLUS = 14800    # 2026-12-20 塾長決定 (ハブの選択式)
+RS1_CORR = 4              # 2026-12-20 塾長決定: 添削つきの記述答案の添削の回数
+RS1_TOTAL_VIDEOS = 8      # 第1段の回の数 (1回1本)
+try:
+    RS1_PLUS_CAP = max(0, int(os.getenv("RS1_PLUS_CAP", "0") or 0))   # 添削つきの人数の上限 (先着・支払った人の数)。0 = 上限なし
+except ValueError:
+    RS1_PLUS_CAP = 0
+    log.error("[rs1] RS1_PLUS_CAP が数字ではありません — 上限なしで動いています")
+# 売るもの (sku) → {name, price, plus}。並び = 申込ページの並び
+RS1_PRODUCTS = {
+    "rs1-std": {"name": "動画コース（動画8本＋テキスト＋授業ノート＋LINEで質問）", "price": RS1_PRICE_STD, "plus": False},
+    "rs1-plus": {"name": f"添削つきコース（動画コースの全部＋記述答案の添削{RS1_CORR}回）", "price": RS1_PRICE_PLUS, "plus": True},
+}
+RS1_UPGRADE_NAME = "添削つきコースへの切りかえ（動画コースとの差額）"
+
+
+if RS1_SALES_FROM and not _EP1_DATE_RE.match(RS1_SALES_FROM):
+    log.error(f"[rs1] RS1_SALES_FROM の形が違います (YYYY-MM-DD): {RS1_SALES_FROM!r} — 販売の入口は閉じたまま")
+
+
+def _rs1_on_sale(today: Optional[str] = None) -> bool:
+    return bool(RS1_SALES_FROM) and bool(_EP1_DATE_RE.match(RS1_SALES_FROM)) and (today or _winter_today()) >= RS1_SALES_FROM
+
+
+
+def _rs1_back_url() -> str:
+    return f"{RS1_SITE_URL}/{RS1_PAGE}.html"
+
+
+def _rs1_error_page(message: str, status: int = 400, next_step: str = ""):
+    return _winter_error_page(message, status=status, label=RS1_LABEL, back_url=_rs1_back_url(), next_step=next_step, same_tab=True)
+
+
+def _rs1_access(email: str, today: Optional[str] = None, strict: bool = False) -> dict:
+    """そのメールの視聴の権利 {until: 'YYYY-MM-DD' (一番遅い期限) | '', plus: bool (期間中の添削つきがある)}。
+    paid の行のうち view_until が今日以降のものだけを見る。"""
+    out = {"until": "", "plus": False}
+    email = _course_norm_email(email)
+    if not email:
+        return out
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT plan, view_until FROM rs1_purchases WHERE email = ? AND status = 'paid'", (email,))
+        rows = c.fetchall()
+    except Exception as e:
+        log.warning(f"[rs1] access lookup failed: {type(e).__name__}")
+        if strict:
+            raise   # 決済の入口: 読めないまま「購入なし」として全額の画面を作らない
+        return out
+    finally:
+        conn.close()
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if not vu or vu < today:
+            continue
+        if vu > out["until"]:
+            out["until"] = vu
+        if (r["plan"] or "") in ("rs1-plus", "rs1-upgrade"):
+            out["plus"] = True
+    return out
+
+
+def _rs1_keys_for_email(email: str, today: Optional[str] = None) -> list:
+    """視聴ページ用: 期間中なら [rs1-step]、でなければ []。"""
+    return [RS1_COURSE_KEY] if _rs1_access(email, today)["until"] else []
+
+
+def _rs1_buyers(today: Optional[str] = None) -> dict:
+    """{email: {name, keys:set, until}} — 視聴期間中の paid の購入者 (お知らせの宛先)。"""
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT email, name, view_until FROM rs1_purchases WHERE status = 'paid' ORDER BY id")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    out = {}
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if not vu or vu < today:
+            continue
+        ent = out.setdefault(r["email"], {"name": "", "keys": {RS1_COURSE_KEY}, "until": ""})
+        ent["name"] = ent["name"] or (r["name"] or "")
+        ent["until"] = max(ent["until"], vu)
+    return out
+
+
+def _rs1_published_videos(today: Optional[str] = None) -> list:
+    """講座 rs1-step の、今日までに公開された動画 (公開日→登録順)。"""
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM course_videos WHERE is_published = 1 AND course_key = ? ORDER BY publish_date, id", (RS1_COURSE_KEY,))
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    return [_course_video_row(r) for r in rows if not (r["publish_date"] and str(r["publish_date"])[:10] > today)]
+
+
+_RS1_LESSON_RE = re.compile(r"^\s*第\s*0*(\d{1,2})\s*回")
+
+
+def _rs1_ready_count(videos: list) -> int:
+    """公開済みの動画のうち、題の頭の「第N回」が何回分そろっているか (二重登録で欠けた回を見落とさないよう、行の数では数えない・ej と同じ)。"""
+    got = set()
+    for v in videos or []:
+        m = _RS1_LESSON_RE.match(str(v.get("title") or ""))
+        if m and 1 <= int(m.group(1)) <= RS1_TOTAL_VIDEOS:
+            got.add(int(m.group(1)))
+    return len(got)
+
+
+def _rs1_plus_count() -> int:
+    """添削つき (差額の切りかえを含む) を支払った人の数。本番の paid だけ・返金は除く・同じメールは1人。読めなければ例外 (売らない側に倒す)。"""
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT COUNT(DISTINCT email) AS n FROM rs1_purchases WHERE status = 'paid' AND livemode = 1 AND plan IN ('rs1-plus', 'rs1-upgrade')")
+        row = c.fetchone()
+    finally:
+        conn.close()
+    return int((row["n"] if row else 0) or 0)
+
+
+def _rs1_plus_left() -> Optional[int]:
+    """添削つきの残りの人数。None = 上限なし。"""
+    return None if RS1_PLUS_CAP <= 0 else max(0, RS1_PLUS_CAP - _rs1_plus_count())
+
+
+def _rs1_price_for(sku: str, access: dict) -> tuple:
+    """(明細の名前, 金額, 'rs1-upgrade' or sku)。動画コースの期間中に添削つきを選んだら差額。"""
+    prod = RS1_PRODUCTS[sku]
+    if sku == "rs1-plus" and access.get("until") and not access.get("plus"):
+        return RS1_UPGRADE_NAME, RS1_PRICE_PLUS - RS1_PRICE_STD, "rs1-upgrade"
+    return prod["name"], int(prod["price"]), sku
+
+
+def _rs1_dup_page(access: dict, fields: dict):
+    """視聴期間中の人が同じ (か下の) コースを選んだときの確認画面。もう一度払うと期限が今日から RS1_VIEW_MONTHS か月に延びる。"""
+    from fastapi.responses import HTMLResponse
+    def _esc(s):
+        return (str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+    hidden = "".join(f'<input type="hidden" name="{_esc(k)}" value="{_esc(v)}">' for k, v in fields.items())
+    course = "添削つきコース" if access.get("plus") else "動画コース"
+    html = ("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+            f"<meta name=\"robots\" content=\"noindex\"><title>すでにお支払い済みです | {_esc(RS1_LABEL)}</title></head>"
+            "<body style=\"font-family:system-ui,sans-serif;background:#F8F9FB;color:#1A1A1A;line-height:1.8;margin:0;\">"
+            f"<div style=\"background:#0B2545;color:#fff;text-align:center;padding:1.2rem;\">トリリオン英語塾　{_esc(RS1_LABEL)}</div>"
+            "<div style=\"max-width:600px;margin:1.5rem auto;padding:1.2rem;background:#fff;border:1px solid #E5E7EB;border-radius:6px;\">"
+            "<h1 style=\"font-size:1.1rem;color:#92400E;\">このメールアドレスで、すでにお支払い済みです</h1>"
+            f"<p>{_esc(course)}を <b>{_esc(_ep1_fmt_date(access.get('until') or ''))}まで</b>ご覧いただけます。視聴ページ（ご案内メールのリンク）からご覧ください。</p>"
+            f"<p>もう一度お支払いいただくと、視聴期限が<b>今日から{RS1_VIEW_MONTHS}か月</b>になります（残りの期間に足すのではありません。期限を延ばしたいとき以外はお支払いは不要です）。"
+            + ("延びるのは動画とテキストの視聴と LINE での質問で、添削の回数は増えません。" if fields.get("course") == "rs1-std" else f"添削は新しく{RS1_CORR}回分が付きます。")
+            + "この画面で進んでお支払いいただいた分は、二重決済としての返金の対象になりません。ごきょうだいの分は、別のメールアドレスでお申し込みください。</p>"
+            f"<form method=\"POST\" action=\"\" style=\"margin-top:1rem;\">{hidden}<input type=\"hidden\" name=\"confirm_dup\" value=\"1\">"
+            "<button type=\"submit\" style=\"padding:0.45rem 0.9rem;border:1px solid #9CA3AF;border-radius:4px;background:#fff;color:#4B5563;font:inherit;font-size:0.85rem;cursor:pointer;\">期限を延ばすために支払いへ進む</button></form>"
+            f"<p style=\"margin-top:1rem;\"><a href=\"{_esc(_rs1_back_url())}\">申込ページへ戻る</a></p>"
+            f"<p style=\"font-size:0.85rem;color:#6B7280;\">ご不明な点は 公式 LINE（{_esc(COURSE_LINE_URL)}）またはメール（{_esc(COURSE_CONTACT_EMAIL)}）までご連絡ください。</p>"
+            "</div></body></html>")
+    return HTMLResponse(content=html, status_code=200)
+
+
+@app.get("/api/rs1/checkout")
+def rs1_checkout_get():
+    """決済の入口を GET で開いた (送った中身が無い) ときの案内 (冬期講習・共通テスト過去問と同じ・2026-11-24)。"""
+    return _rs1_error_page("お支払いの画面を開けませんでした（お手続きの内容が届きませんでした）。", 400,
+                           next_step="お手数ですが、申込ページでもう一度ご入力のうえお進みください（同じ内容の申し込みが2回届いても問題ありません）。"
+                                     "アプリの中のブラウザ（Threads・Instagram など）でうまくいかない場合は、右上のメニューの「ブラウザで開く」か、Safari / Chrome でお試しください。")
+
+
+@app.get("/api/rs1/status")
+def rs1_status():
+    """申込ページ (Netlify) が読む: 受付中か・添削つきの残り (個人情報なし)。on_sale = 受付の日が来ていて、全8回が公開済み。"""
+    hdr = {"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"}
+    try:
+        n = _rs1_ready_count(_rs1_published_videos())
+        left = _rs1_plus_left()
+    except Exception as e:
+        log.warning(f"[rs1] status lookup failed: {type(e).__name__}")
+        return JSONResponse({"ok": False, "on_sale": False}, status_code=503, headers=hdr)
+    on = (_rs1_on_sale() and bool(STRIPE_SECRET_KEY) and n >= RS1_TOTAL_VIDEOS
+          and os.getenv("RS1_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"))
+    return JSONResponse({"ok": True, "on_sale": on, "price_std": RS1_PRICE_STD, "price_plus": RS1_PRICE_PLUS, "corrections": RS1_CORR,
+                         "view_months": RS1_VIEW_MONTHS, "plus_cap": RS1_PLUS_CAP, "plus_left": left}, headers=hdr)
+
+
+@app.post("/api/rs1/checkout")
+def rs1_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
+    """📙 英語長文 第1段の申込ページの「カードでお支払いへ進む」(フォーム送信) → Stripe Checkout へ 303。だめなときは日本語の HTML。"""
+    try:
+        form = urllib.parse.parse_qs((body or b"")[:8192].decode("utf-8", "replace"), keep_blank_values=True)
+    except Exception:
+        form = {}
+    def _f(name):
+        v = form.get(name) or [""]
+        return (v[0] or "").strip()
+    try:
+        _check_rate_limit_ip(request, bucket="rs1_checkout", limit=60, window=60)
+    except HTTPException:
+        return _rs1_error_page("混み合っています。1 分ほど待ってから、申込ページの「カードでお支払いへ進む」をもう一度押してください。", 429)
+    if os.getenv("RS1_CHECKOUT_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return _rs1_error_page("ただいまお支払いの受付を止めています。公式 LINE またはメールでお問い合わせください。", 503)
+    if not _rs1_on_sale():
+        return _rs1_error_page(f"{RS1_LABEL}は、まだお申し込みの受付を始めていません。受付の開始は申込ページでお知らせします。", 403)
+    if not STRIPE_SECRET_KEY:
+        return _rs1_error_page("お支払いの準備ができていません（設定の不足）。お手数ですが公式 LINE またはメールでご連絡ください。", 503)
+    email = _course_norm_email(_f("email"))
+    if not email or not _WINTER_EMAIL_RE.match(email):
+        return _rs1_error_page("メールアドレスの形が正しくありません。申込ページに戻って入力し直してください。")
+    try:
+        _check_rate_limit_value(email, bucket="rs1_checkout", limit=10, window=600)
+    except HTTPException:
+        return _rs1_error_page("短い時間に何度もお手続きがありました。10 分ほど待ってからもう一度お試しください。", 429)
+    sku = _f("course")
+    if sku not in RS1_PRODUCTS:
+        return _rs1_error_page("コースが選ばれていません。申込ページに戻って、動画コースか添削つきコースを選んでください。")
+    app_id = _f("app_id")
+    if not _WINTER_APP_ID_RE.match(app_id):
+        app_id = ""
+    try:
+        access = _rs1_access(email, strict=True)
+        n_videos = _rs1_ready_count(_rs1_published_videos())
+        plus_left = _rs1_plus_left()
+    except Exception:
+        return _rs1_error_page("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
+    if n_videos < RS1_TOTAL_VIDEOS:
+        # 「お支払い後すぐ全部見られる」と書いて売るので、全8回が公開されていなければ売らない (登録漏れ・公開日の誤り)
+        return _rs1_error_page("ただいま講座の準備中のため、お申し込みを受け付けていません。公式 LINE またはメールでお問い合わせください。", 503)
+    # 二重払いの歯止め: 期間中の人が同じ (か下の) コースを選んだら一度確かめる (「このまま進む」で confirm_dup=1)
+    if _f("confirm_dup") != "1" and access["until"] and (access["plus"] or sku == "rs1-std"):
+        return _rs1_dup_page(access, {"course": sku, "email": email, "app_id": app_id})
+    if sku == "rs1-plus" and plus_left is not None and plus_left <= 0 and not access["plus"]:
+        return _rs1_error_page(f"添削つきコースは、先着{RS1_PLUS_CAP}名に達したため受付を終了しました。", 410,
+                               next_step="動画コースはお申し込みいただけます。申込ページに戻って、動画コースをお選びください。")
+    name, price, plan = _rs1_price_for(sku, access)
+    meta = {"system": RS1_SYSTEM_TAG, "plan": plan, "total": str(price), "app_id": app_id, "page": RS1_PAGE}
+    import time as _t
+    # 添削つきに人数の上限があるときは、開いたままの決済画面で上限を超えないよう短くする (Stripe の下限 30 分に近い 31 分)
+    expires = int(_t.time()) + (31 * 60 if plus_left is not None and plan != "rs1-std" else 23 * 3600)
+    if plan == "rs1-upgrade":
+        # 差額の切りかえは「今の期限」を決済画面に持たせる (記録のときに期限が切れていても、新しく 12 か月を付けない)。
+        # 画面の有効期限も今の期限の日の終わり (JST) まで (Stripe の下限 31 分は守る)
+        meta["base_until"] = access["until"]
+        end_ts = int(datetime.strptime(access["until"] + " 23:59:59", "%Y-%m-%d %H:%M:%S").replace(tzinfo=JST).timestamp())
+        expires = max(int(_t.time()) + 31 * 60, min(expires, end_ts))
+    params = {
+        "mode": "payment",
+        "line_items": [{"price_data": {"currency": "jpy", "unit_amount": int(price),
+                                       "product_data": {"name": f"{RS1_LABEL} {name}"[:250]}}, "quantity": 1}],
+        "customer_email": email,
+        "locale": "ja",
+        "payment_method_types": ["card"],
+        "success_url": f"{RS1_SITE_URL}/{RS1_PAGE}-thanks.html?session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": f"{RS1_SITE_URL}/{RS1_PAGE}.html?canceled=1",
+        "expires_at": expires,
+        "metadata": meta,
+        "payment_intent_data": {"metadata": meta, "description": RS1_LABEL},
+    }
+    if app_id:
+        params["client_reference_id"] = f"rs1-{app_id}"
+    try:
+        sess = get_stripe().checkout.Session.create(**params)
+        url = sess.get("url") if isinstance(sess, dict) else getattr(sess, "url", None)
+    except Exception as e:
+        log.error(f"[rs1] checkout create failed: {type(e).__name__}: {str(e)[:200]}")
+        return _rs1_error_page("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    if not url:
+        return _rs1_error_page("お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    log.info(f"[rs1] checkout created plan={plan} total={price}")
+    return RedirectResponse(url=url, status_code=303)
+
+
+def _rs1_owner_mail(subject: str, body: str, event: str = "", info: Optional[dict] = None):
+    if event:
+        try:
+            _record_ai_critical_event(event, info or {})
+        except Exception:
+            pass
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, f"[英語長文 第1段] {subject}", body)
+    except Exception as e:
+        log.warning(f"[rs1] owner mail failed: {type(e).__name__}")
+
+
+def _rs1_line_text(plus: bool) -> str:
+    """質問の案内 (両方のコース) と、添削つきだけの添削の出し方。"""
+    t = ("■ 質問・添削の受け方（公式 LINE）\n" if plus else "■ 分からない所は公式 LINE で質問できます\n")
+    t += (f"1. トリリオン英語塾の公式 LINE を友だち追加してください: {COURSE_LINE_URL}\n"
+          f"2. 最初のメッセージで「{RS1_LINE_WORD}」と、お申し込みのメールアドレスを送ってください（受講の確認に使います）。\n"
+          "3. 質問は視聴期間中に受け付け、2営業日以内に返信します。\n")
+    if plus:
+        t += f"4. 記述答案の添削（{RS1_CORR}回）は、解答用紙の写真を LINE で送ってください。3営業日以内に書き込みをして返します。\n"
+    return t
+
+
+def _rs1_webhook_record(session: dict) -> bool:
+    """本体 webhook から呼ぶ: 英語長文 第1段の決済完了を rs1_purchases に記録し、視聴ページのログインリンクを送る。
+    同じ Checkout が 2 回届いても session_id の一意制約で 1 行・1 通。False = 記録そのものに失敗 (呼び出し側が Stripe に再送させる)。"""
+    try:
+        meta = session.get("metadata") or {}
+        sid = (session.get("id") or "").strip()
+        cd = session.get("customer_details") or {}
+        email = _course_norm_email(cd.get("email") or session.get("customer_email") or "")
+        plan = (meta.get("plan") or "").strip()
+        if session.get("livemode") is False and os.getenv("RS1_RECORD_TEST", "0").strip().lower() not in ("1", "true", "on", "yes"):
+            log.info("[rs1] test-mode checkout ignored (RS1_RECORD_TEST が無い)")
+            return True
+        if not sid or not email:
+            log.warning(f"[rs1] webhook missing fields (sid={bool(sid)} email={bool(email)})")
+            return True
+        if plan not in ("rs1-std", "rs1-plus", "rs1-upgrade"):
+            _rs1_owner_mail("★視聴を付けられない支払いがありました",
+                            f"英語長文 第1段の決済のコース ({plan[:40] or '空'}) がサーバの表にありません。視聴は付いていません。"
+                            f"視聴を付けるか返金するかを決めてください（Claude に頼めます）。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                            "rs1_unknown_plan", {"session_id": sid, "plan": plan[:40]})
+            return True
+        today = _winter_today()
+        until = _ep1_add_months(today, RS1_VIEW_MONTHS)
+        try:
+            prev = _rs1_access(email, strict=True)
+        except Exception as e:
+            log.error(f"[rs1] access lookup before record FAILED: {type(e).__name__}")
+            return False   # DB が読めない → 記録もできないはず。webhook が 500 で再送させる
+        if plan == "rs1-upgrade":
+            # 差額の切りかえは、決済画面を作ったときの期限のまま (記録のときに期限が切れていても新しく 12 か月を付けない)
+            base = (meta.get("base_until") or "").strip()
+            if _EP1_DATE_RE.match(base):
+                until = base
+            else:
+                until = prev["until"] or today
+                _rs1_owner_mail("★差額の切りかえの期限を確かめてください",
+                                f"差額（添削つきへの切りかえ）の支払いに、もとの期限の記録がありませんでした。期限を {until} にしました。"
+                                f"違っていれば POST /api/admin/rs1/purchases/{{id}}/status の view_until で直してください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                                "rs1_upgrade_no_base", {"session_id": sid})
+        status = "refunded" if _winter_session_fully_refunded(session) else "paid"
+        name = (cd.get("name") or "").strip()[:100]
+        try:
+            amount = int(session.get("amount_total") or 0)
+        except Exception:
+            amount = 0
+        app_id = (meta.get("app_id") or "")[:40]
+        try:
+            conn = db()
+            try:
+                c = conn.cursor()
+                c.execute("INSERT INTO rs1_purchases (session_id, email, name, plan, amount, status, app_id, livemode, paid_at, view_until, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (session_id) DO NOTHING RETURNING id",
+                          (sid, email, name, plan, amount, status, app_id,
+                           0 if session.get("livemode") is False else 1, _utc_naive_iso(), until, _utc_naive_iso()))
+                row = c.fetchone()
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            log.error(f"[rs1] purchase record FAILED: {type(e).__name__}: {str(e)[:200]}")
+            try:
+                _record_ai_critical_event("rs1_purchase_record_failed", {"session_id": sid, "error": f"{type(e).__name__}"[:100]})
+            except Exception:
+                pass
+            return False
+        if not row:
+            log.info("[rs1] purchase already recorded (duplicate webhook)")
+            return True
+        log.info(f"[rs1] purchase recorded id={row['id']} plan={plan} amount={amount} status={status}")
+        if status != "paid":
+            return True
+        plus = plan in ("rs1-plus", "rs1-upgrade")
+        if (plan != "rs1-upgrade" and prev["until"]) or (plan == "rs1-upgrade" and (prev["plus"] or not prev["until"])):
+            # 2 つのタブで両方払った・差額を 2 回払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
+            _rs1_owner_mail("★二重払いの疑いがあります",
+                            f"英語長文 第1段の支払い（{plan}・{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに"
+                            f"{'期間中の購入（' + prev['until'] + 'まで' + ('・添削つき' if prev['plus'] else '') + '）がありました' if prev['until'] else '期間中の動画コースがありませんでした'}。\n"
+                            "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/rs1/purchases）で確かめ、"
+                            "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
+                            f"購入者のメール: {email}\nStripe の決済: {sid}", "rs1_possible_double_pay", {"session_id": sid})
+        if plus:
+            _rs1_owner_mail("添削つきコースの申込がありました",
+                            f"{RS1_LABEL}の添削つきコース（{'差額の切りかえ' if plan == 'rs1-upgrade' else '新規'}・{amount:,}円）の支払いがありました。\n\n"
+                            f"購入者のメール: {email}\nお名前: {name or '-'}\n視聴期限: {_ep1_fmt_date(until)}\n\n"
+                            f"公式 LINE に「{RS1_LINE_WORD}」とこのメールアドレスが届いたら、質問・添削（{RS1_CORR}回）の相手として扱ってください。"
+                            "添削の回数は CEO の購入一覧（GET /api/admin/rs1/purchases）を見ながら数えます。")
+            try:
+                if RS1_PLUS_CAP > 0 and _rs1_plus_count() > RS1_PLUS_CAP:
+                    _rs1_owner_mail("★添削つきコースが人数の上限を超えました",
+                                    f"添削つきコースの支払いが、先着{RS1_PLUS_CAP}名を超えて記録されました（{_rs1_plus_count()}人目・同時に開いていた決済画面など）。"
+                                    f"受けるか、差額を返金して動画コースにするかを決めてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                                    "rs1_plus_over_cap", {"session_id": sid})
+            except Exception as e:
+                log.warning(f"[rs1] cap check failed: {type(e).__name__}")
+        try:
+            member = _winter_ensure_member(email, name)
+        except Exception as e:
+            log.warning(f"[rs1] ensure member failed: {type(e).__name__}")
+            member = None
+        if os.getenv("RS1_WELCOME_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+            return True
+        if not member:
+            _rs1_owner_mail("★視聴の案内メールが送れませんでした",
+                            f"支払いは記録しましたが、受講者の行を作れず案内メールを送れませんでした。\n購入者のメール: {email}\nStripe の決済: {sid}\n\n"
+                            "購入者に、視聴ページ https://trillion-ai-juku.com/course-videos.html でお支払いのメールアドレスを入れてログインリンクを取り直すよう伝えてください。",
+                            "rs1_welcome_mail_failed", {"session_id": sid})
+            return True
+        ready = _rs1_published_videos()
+        course_line = "添削つきコース" if plus else "動画コース"
+        lines = [f"{RS1_LABEL}（{course_line}）のお申し込みとお支払い（{amount:,}円・税込）を確認しました。ありがとうございます。", ""]
+        lines.append("授業動画とテキストの PDF は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
+                     "各回は、先に「本文と設問」を時間を計って解いてから動画をご覧ください。第1回から順に進めるのがおすすめです。")
+        if not ready:
+            _rs1_owner_mail("★動画が1本も公開されていないのに支払いがありました",
+                            f"英語長文 第1段の支払いがありましたが、視聴ページに公開中の動画がありません（登録漏れ・公開日の誤り）。CEO の 🎥 欄で確かめてください。\n\n"
+                            f"購入者のメール: {email}\nStripe の決済: {sid}", "rs1_sold_without_videos", {"session_id": sid})
+        if ready and _rs1_ready_count(ready) < RS1_TOTAL_VIDEOS:
+            # 全部載ってから開くので通常は出ない (あとで本数を足したときの保険)
+            lines.append(f"いまは {len(ready)} 本を公開中です。残りの回の動画も順に追加し、追加のたびにメールでお知らせします（全{RS1_TOTAL_VIDEOS}回）。")
+        lines.append(f"視聴は {_ep1_fmt_date(until)} までです。")
+        lines += ["", _rs1_line_text(plus).rstrip("\n")]
+        res = _course_send_login_link(member, intro="\n".join(lines),
+                                      subject=f"【トリリオン英語塾】{RS1_LABEL} お支払いの確認と視聴ページのご案内")
+        if res.get("sent") and ready:
+            _winter_mark_noticed(email, [v["id"] for v in ready])
+        log.info(f"[rs1] welcome mail sent={res.get('sent')}")
+        if not res.get("sent"):
+            _rs1_owner_mail("★視聴の案内メールが送れませんでした",
+                            f"支払いは記録しましたが、案内メールが送れませんでした（{str(res.get('error') or 'send failed')[:200]}）。\n"
+                            f"購入者のメール: {email}\nStripe の決済: {sid}\n\n"
+                            "購入者に、視聴ページ https://trillion-ai-juku.com/course-videos.html でお支払いのメールアドレスを入れてログインリンクを取り直すよう伝えてください。"
+                            + ("\n公式 LINE での質問・添削の案内も伝えてください。" if plus else "\n公式 LINE での質問の案内も伝えてください。"),
+                            "rs1_welcome_mail_failed", {"session_id": sid})
+        return True
+    except Exception as e:
+        log.warning(f"[rs1] after-record step failed: {type(e).__name__}: {str(e)[:200]}")
+        return True
+
+
+def _rs1_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
+    """Stripe の支払い済み Checkout (直近 days 日・metadata.system=juku-payment-readingstep1) のうち、rs1_purchases に無いものを補う。
+    返金・異議申し立てのあるものは記録しない (kt と同じ)。"""
+    import time as _t
+    if not STRIPE_SECRET_KEY:
+        return {"skipped": "no stripe key"}
+    since = int(_t.time()) - max(1, min(int(days), 60)) * 86400
+    found, missing = 0, []
+    for s_ in get_stripe().checkout.Session.list(created={"gte": since}, limit=100).auto_paging_iter():
+        s_ = s_.to_dict() if hasattr(s_, "to_dict") else dict(s_)
+        if ((s_.get("metadata") or {}).get("system") or "") != RS1_SYSTEM_TAG:
+            continue
+        if s_.get("payment_status") not in ("paid", "no_payment_required"):
+            continue
+        if ((s_.get("metadata") or {}).get("plan") or "") not in ("rs1-std", "rs1-plus", "rs1-upgrade"):
+            continue   # 表に無いコースは webhook のときに塾長へ 1 回知らせている (毎朝くり返さない)
+        found += 1
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id FROM rs1_purchases WHERE session_id = ?", (s_.get("id") or "",))
+            exists = c.fetchone() is not None
+        finally:
+            conn.close()
+        if not exists:
+            missing.append(s_)
+    refunded_skip = [s_ for s_ in missing if _winter_session_refunded(s_)]
+    missing = [s_ for s_ in missing if s_ not in refunded_skip]
+    recorded = 0
+    if not dry_run:
+        for s_ in missing:
+            if _rs1_webhook_record(s_):
+                recorded += 1
+        for s_ in refunded_skip:
+            log.warning(f"[rs1] stripe sync: refunded/disputed checkout not recorded: {s_.get('id')}")
+    if missing:
+        log.warning(f"[rs1] stripe sync: {len(missing)} paid checkout(s) were not recorded (dry_run={dry_run})")
+    return {"paid_sessions": found, "missing": len(missing), "recorded": recorded, "skipped_refunded": len(refunded_skip), "dry_run": dry_run}
+
+
+def _rs1_on_refund(charge: dict) -> dict:
+    """本体 webhook の charge.refunded から呼ぶ: 全額返金 → その決済を refunded (視聴が止まる)。一部返金は塾長に知らせるだけ。
+    照会・DB の失敗は握りつぶさない (呼び出し側が 500 → Stripe が再送)。"""
+    pi = charge.get("payment_intent")
+    if isinstance(pi, dict):
+        pi = pi.get("id")
+    amount = int(charge.get("amount") or 0)
+    refunded_amt = int(charge.get("amount_refunded") or 0)
+    full = bool(charge.get("refunded")) or (amount > 0 and refunded_amt >= amount)
+    if not pi or refunded_amt <= 0:
+        return {"skipped": "no refund"}
+    sid = ""
+    lst = get_stripe().checkout.Session.list(payment_intent=pi, limit=1)
+    data = list(lst.get("data") if hasattr(lst, "get") else lst)
+    if data:
+        d0 = data[0].to_dict() if hasattr(data[0], "to_dict") else dict(data[0])
+        sid = d0.get("id") or ""
+    row = None
+    upgrade_ids = []
+    if sid:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id, email, plan, status, view_until FROM rs1_purchases WHERE session_id = ?", (sid,))
+            row = c.fetchone()
+            if row and full and row["status"] == "paid":
+                c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+                if row["plan"] == "rs1-std":
+                    # もとの動画コースが無くなったら、その上に乗せた差額 (同じ期限) も止める (差額だけで見られるのを防ぐ)
+                    c.execute("SELECT id FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'paid' AND view_until = ?",
+                              (row["email"], row["view_until"]))
+                    upgrade_ids = [r["id"] for r in c.fetchall()]
+                    for uid in upgrade_ids:
+                        c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+                conn.commit()
+        finally:
+            conn.close()
+    if full and row:
+        msg = "全額返金を確認したので、この決済の視聴を止めました（同じメールで期間中の別の購入があれば、そちらは見られます）。"
+        if upgrade_ids:
+            msg += (f"\nこの動画コースの上に乗せた差額（添削つきへの切りかえ・購入 #{', #'.join(str(i) for i in upgrade_ids)}）の視聴も止めました。"
+                    f"差額の {RS1_PRICE_PLUS - RS1_PRICE_STD:,} 円も返金するときは、Stripe で別に返金してください。")
+    elif full:
+        msg = "全額返金を確認しましたが、購入の記録が見つからず、視聴の停止はしていません（記録が無ければ視聴もできない状態です）。"
+    else:
+        msg = (f"一部返金（{refunded_amt:,}円 / {amount:,}円）を確認しました。視聴は止めていません。"
+               f"止めるときは POST /api/admin/rs1/purchases/{row['id'] if row else '?'}/status に status=refunded（Claude に頼めます）。")
+    log.info(f"[rs1] refund handled: full={full} purchase={row['id'] if row else None}")
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, "[英語長文 第1段] 返金を確認しました",
+                           f"{msg}\n\n購入者のメール: {row['email'] if row else '-'}\nコース: {row['plan'] if row else '-'}\nStripe の決済: {sid or pi}")
+    except Exception:
+        pass
+    return {"full": full, "purchase_id": row["id"] if row else None, "updated": bool(full and row)}
+
+
+_RS1_NOTIFY_LOCK = threading.Lock()
+
+
+def _rs1_notify_due(dry_run: bool = False) -> dict:
+    """今日までに公開された講座の動画のうち、期間中の購入者にまだ知らせていないものを 1 人 1 通にまとめて送る
+    (冬期講習・kt と同じ台帳 course_video_notices・「知らせない」の印は飛ばす)。"""
+    if not _RS1_NOTIFY_LOCK.acquire(blocking=False):
+        return {"in_progress": True}
+    try:
+        buyers = _rs1_buyers()
+        videos = _rs1_published_videos() if buyers else []
+        if not videos:
+            return {"recipients": 0, "videos": 0, "sent": 0, "failed": 0, "dry_run": dry_run}
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT video_id, email FROM course_video_notices WHERE video_id IN (" + ",".join("?" * len(videos)) + ")",
+                      tuple(int(v["id"]) for v in videos))
+            done = {(int(r["video_id"]), r["email"]) for r in c.fetchall()}
+        finally:
+            conn.close()
+        noauto = {vid for vid, e in done if e == _WINTER_NOAUTO}
+        videos = [v for v in videos if int(v["id"]) not in noauto]
+        jobs = []
+        for email, b in buyers.items():
+            vids = [v for v in videos if (int(v["id"]), email) not in done]
+            if vids:
+                jobs.append(({"email": email, "name": b["name"], "until": b["until"]}, vids))
+        result = {"recipients": len(jobs), "videos": len({v["id"] for _, vs in jobs for v in vs}), "sent": 0, "failed": 0, "dry_run": dry_run}
+        if dry_run:
+            return result
+        per_video = {}
+        for m, vids in jobs:
+            try:
+                _mm = _course_member_by_email(m["email"]) or _winter_ensure_member(m["email"], m.get("name") or "")
+            except Exception:
+                _mm = None
+            greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
+            if _mm and _mm.get("id"):
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
+                       f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
+            else:
+                how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
+            body = (f"{greeting}\n\nトリリオン英語塾です。\n{RS1_LABEL}の動画を視聴ページに追加しました。\n\n■ 今回の動画\n"
+                    + "".join(f"・{v['title']}\n" for v in vids) + "\n" + how +
+                    f"視聴は {_ep1_fmt_date(m['until'])} までです。\n\n"
+                    f"ご不明な点は 公式 LINE（{COURSE_LINE_URL}）またはメール（{COURSE_CONTACT_EMAIL}）までご連絡ください。\n\n"
+                    f"トリリオン英語塾（Trillion English Academy）")
+            try:
+                res = _course_send_email(m["email"], f"【{RS1_LABEL}】動画を追加しました（{len(vids)}本）", body)
+            except Exception as e:
+                res = {"sent": False, "error": str(e)[:100]}
+            if res.get("sent"):
+                result["sent"] += 1
+                try:
+                    _winter_mark_noticed(m["email"], [v["id"] for v in vids])
+                except Exception as e:
+                    log.warning(f"[rs1] notice record failed: {e}")
+                for v in vids:
+                    per_video[int(v["id"])] = per_video.get(int(v["id"]), 0) + 1
+            else:
+                result["failed"] += 1
+            try:
+                _email_rate_limit()
+            except Exception:
+                pass
+        if per_video:
+            conn = db()
+            try:
+                c = conn.cursor()
+                for vid, n in per_video.items():
+                    c.execute("UPDATE course_videos SET notified_at = ?, notified_count = COALESCE(notified_count, 0) + ? WHERE id = ?",
+                              (_utc_naive_iso(), n, vid))
+                conn.commit()
+            finally:
+                conn.close()
+        log.info(f"[rs1] notify due recipients={result['recipients']} sent={result['sent']} failed={result['failed']}")
+        return result
+    finally:
+        _RS1_NOTIFY_LOCK.release()
+
+
+async def _rs1_notify_scheduler():
+    """📙 毎日 JST 8:27 に Stripe の取りこぼしを補ってから _rs1_notify_due (購入者がいなければ何も送らない)。"""
+    log.info(f"[Rs1] notify scheduler started (JST {WINTER_NOTIFY_HOUR_JST}:27 daily)")
+    await asyncio.sleep(420)
+    while True:
+        try:
+            now_jst = datetime.now(JST)
+            target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=27, second=0, microsecond=0)
+            if now_jst >= target:
+                # 販売を止めても (RS1_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
+                if RS1_SALES_FROM:
+                    try:
+                        sres = await asyncio.to_thread(_rs1_sync_from_stripe, 3, False)
+                        log.info(f"[Rs1] stripe sync: {sres}")
+                    except Exception as _e:
+                        log.warning(f"[Rs1] stripe sync failed: {type(_e).__name__}")
+                res = await asyncio.to_thread(_rs1_notify_due)
+                log.info(f"[Rs1] notify due: {res}")
+                target += timedelta(days=1)
+            await asyncio.sleep(max(60.0, (target - datetime.now(JST)).total_seconds()))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error(f"[Rs1] scheduler loop error: {type(e).__name__}", exc_info=True)
+            await asyncio.sleep(3600)
+
+
+@app.post("/api/admin/rs1/sync")
+def admin_rs1_sync(request: Request, payload: Optional[WinterSyncIn] = None,
+                   authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長/Claude: Stripe の支払い済みの英語長文 第1段で、記録が漏れているものを補う (既定は dry_run=true で数だけ)。"""
+    _check_rate_limit_ip(request, bucket="rs1_admin", limit=20, window=60)
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    p = payload or WinterSyncIn()
+    try:
+        return {"ok": True, **_rs1_sync_from_stripe(days=p.days or 7, dry_run=bool(p.dry_run is None or p.dry_run))}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Stripe の取得に失敗しました: {type(e).__name__}")
+
+
+@app.post("/api/admin/rs1/notify-due")
+def admin_rs1_notify_due(request: Request, payload: Optional[WinterNotifyDueIn] = None,
+                         authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長/Claude: 英語長文 第1段の動画のお知らせをいま送る (既定は dry_run=true で数だけ)。"""
+    _check_rate_limit_ip(request, bucket="rs1_admin", limit=20, window=60)
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    if payload is None or payload.dry_run:
+        return {"ok": True, **_rs1_notify_due(dry_run=True)}
+    preview = _rs1_notify_due(dry_run=True)
+    threading.Thread(target=_rs1_notify_due, daemon=True, name="rs1-notify-due").start()
+    return {"ok": True, "background": True, **preview}
+
+
+@app.get("/api/admin/rs1/purchases")
+def admin_rs1_purchases(authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長: 英語長文 第1段の購入一覧 (コース・期限・状態)。"""
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM rs1_purchases ORDER BY id DESC")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    today = _winter_today()
+    out, total = [], 0
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if r["status"] == "paid":
+            total += int(r["amount"] or 0)
+        out.append({"id": r["id"], "email": r["email"], "name": r["name"] or "", "plan": r["plan"] or "",
+                    "plan_name": (RS1_PRODUCTS.get(r["plan"] or "") or {}).get("name") or (RS1_UPGRADE_NAME if r["plan"] == "rs1-upgrade" else r["plan"]),
+                    "amount": int(r["amount"] or 0), "status": r["status"], "view_until": vu,
+                    "active": r["status"] == "paid" and bool(vu) and vu >= today,
+                    "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
+    return {"purchases": out, "paid_total": total, "on_sale": _rs1_on_sale(), "sales_from": RS1_SALES_FROM,
+            "view_months": RS1_VIEW_MONTHS, "plus_cap": RS1_PLUS_CAP, "plus_count": _rs1_plus_count(),
+            "products": [{"sku": k, "name": v["name"], "price": v["price"]} for k, v in RS1_PRODUCTS.items()]}
+
+
+class Rs1PurchaseStatusIn(BaseModel):
+    status: Optional[str] = None
+    view_until: Optional[str] = None   # 'YYYY-MM-DD' (期限を延ばす・縮める)
+
+
+@app.post("/api/admin/rs1/purchases/{purchase_id}/status")
+def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, request: Request, authorization: Optional[str] = Header(None)):
+    """塾長: Stripe で返金したあとに視聴を止める (status=refunded)・期限を変える (view_until)。"""
+    _check_rate_limit_ip(request, bucket="rs1_admin", limit=20, window=60)
+    _verify_admin_required(authorization)
+    st = (payload.status or "").strip()
+    vu = (payload.view_until or "").strip()
+    if not st and not vu:
+        raise HTTPException(status_code=400, detail="status か view_until を指定してください")
+    if st and st not in ("paid", "refunded"):
+        raise HTTPException(status_code=400, detail="status は paid か refunded です")
+    if vu:
+        try:
+            datetime.strptime(vu, "%Y-%m-%d")
+        except Exception:
+            raise HTTPException(status_code=400, detail="view_until は YYYY-MM-DD です")
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM rs1_purchases WHERE id = ?", (int(purchase_id),))
+        row = c.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        new_st = st or row["status"]
+        old_vu = str(row["view_until"] or "")[:10]
+        new_vu = vu or old_vu
+        c.execute("UPDATE rs1_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
+        if vu and old_vu:
+            # 動画コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「添削つき」だけ先に消える等)
+            c.execute("UPDATE rs1_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
         conn.commit()
     finally:

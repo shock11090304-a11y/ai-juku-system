@@ -348,6 +348,12 @@ jobs:
         run: |
           python3 -m pip install --quiet httpx
           python3 scripts/health_check/test_hm2_mathexercise_pass.py
+      # 📙 過去問で段階を上げる英語長文 第1段 (/api/rs1/checkout・rs1_purchases・2コース・全8回が公開されてから開く・支払いから12か月) (2026-12-20)。Stripe とメールは偽物。
+      - name: 英語長文 第1段 決済と視聴 回帰テスト
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install --quiet httpx
+          python3 scripts/health_check/test_rs1_readingstep1_course.py
       # 📘 難関大 構文で読む英文解釈 (/api/ej/checkout・ej_purchases・19,800円・全20回が公開されてから開く・支払いから人ごとの期限) (2026-12-15)。Stripe とメールは偽物。
       - name: 難関大 英文解釈 決済と視聴 回帰テスト
         if: ${{ !cancelled() }}
