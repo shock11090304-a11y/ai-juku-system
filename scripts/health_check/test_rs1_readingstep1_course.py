@@ -444,6 +444,42 @@ def main():
     check("F10. CEO の動画登録の選択肢に講座 (準2級と同じ欄・期間中の人数)", e1c and e1c[0]["active_members"] == len(mod._rs1_buyers()) >= 2
           and [x["key"] for x in cv["ep2_courses"]][-1] == "rs1-step", cv.get("ep2_courses"))
 
+    # ---- R. 返金と差額の組み合わせ (2026-12-20 点検で見つけた穴) ----
+    def rec(sid, em, plan, amt, **m):
+        mod._rs1_webhook_record({"id": sid, "payment_status": "paid", "livemode": True, "amount_total": amt, "customer_details": {"email": em},
+                                 "metadata": dict({"system": "juku-payment-readingstep1", "plan": plan}, **m)})
+    def pid(sid):
+        conn = mod.db(); c = conn.cursor(); c.execute("SELECT id FROM rs1_purchases WHERE session_id = ?", (sid,)); r_ = c.fetchone(); conn.close(); return r_["id"]
+    def refund(sid, amt):
+        fake.checkout.Session.list = staticmethod(lambda **kw: {"data": [{"id": sid}]})
+        return mod._rs1_on_refund({"payment_intent": "pi_" + sid, "amount": amt, "amount_refunded": amt, "refunded": True})
+    set_today("2027-02-01")
+    em = "dbl@example.invalid"
+    rec("cs_d1", em, "rs1-std", 9800)
+    set_today("2027-02-02")
+    rec("cs_d2", em, "rs1-std", 9800); rec("cs_d3", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    refund("cs_d2", 9800)
+    check("R1. 二重払いの片方だけ返金 → 差額は生きる・期限は残った動画コースに合わせる", mod._rs1_access(em) == {"until": "2028-02-01", "plus": True}, mod._rs1_access(em))
+    refund("cs_d1", 9800)
+    check("R2. 残りの動画コースも返金 → 差額も止まる", mod._rs1_access(em) == {"until": "", "plus": False}, mod._rs1_access(em))
+    em = "adm@example.invalid"
+    rec("cs_a1", em, "rs1-std", 9800); rec("cs_a2", em, "rs1-upgrade", 5000, base_until="2028-02-02")
+    ra_ = client.post(f"/api/admin/rs1/purchases/{pid('cs_a1')}/status", headers=ADMIN, json={"status": "refunded"})
+    check("R3. 管理 API で動画コースを止めても差額が残らない", ra_.status_code == 200 and not mod._rs1_access(em)["until"], mod._rs1_access(em))
+    em = "down@example.invalid"
+    rec("cs_w1", em, "rs1-plus", 14800)
+    n_p = mod._rs1_plus_count()
+    rw = client.post(f"/api/admin/rs1/purchases/{pid('cs_w1')}/status", headers=ADMIN, json={"plan": "rs1-std"})
+    rw2 = client.post(f"/api/admin/rs1/purchases/{pid('cs_w1')}/status", headers=ADMIN, json={"plan": "rs1-plus"})
+    check("R4. 添削つき → 動画コースに変えられる (人数の枠が空く・期限はそのまま)・逆は 400", rw.status_code == 200 and rw2.status_code == 400
+          and mod._rs1_access(em) == {"until": "2028-02-02", "plus": False} and mod._rs1_plus_count() == n_p - 1, (rw.text[:200], mod._rs1_access(em)))
+    mod.RS1_PLUS_CAP = 1
+    rec("cs_w2", "cap9@example.invalid", "rs1-plus", 14800)
+    rfu = post_form({"course": "rs1-plus", "email": em})
+    check("R5. 動画コースの人が満員の添削つきを選んだら「新しいお支払いは不要」", rfu.status_code == 410 and "新しいお支払いは不要" in rfu.text and "動画コースをお選びください" not in rfu.text, rfu.status_code)
+    mod.RS1_PLUS_CAP = 0
+    check("R6. 購入があれば受付の日を空にしても取りこぼしの補いは続く", mod._rs1_has_purchases() is True)
+
     # ---- G. 署名付き webhook ----
     mod.get_stripe = _orig_get_stripe
     os.environ["STRIPE_WEBHOOK_SECRET"] = "whsec_test_rs1"

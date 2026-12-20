@@ -67785,7 +67785,8 @@ def rs1_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
         return _rs1_dup_page(access, {"course": sku, "email": email, "app_id": app_id})
     if sku == "rs1-plus" and plus_left is not None and plus_left <= 0 and not access["plus"]:
         return _rs1_error_page(f"添削つきコースは、先着{RS1_PLUS_CAP}名に達したため受付を終了しました。", 410,
-                               next_step="動画コースはお申し込みいただけます。申込ページに戻って、動画コースをお選びください。")
+                               next_step=(f"いまの動画コースは {_ep1_fmt_date(access['until'])}まで、そのままご覧いただけます。新しいお支払いは不要です。" if access["until"]
+                                          else "動画コースはお申し込みいただけます。申込ページに戻って、動画コースをお選びください。"))
     name, price, plan = _rs1_price_for(sku, access)
     meta = {"system": RS1_SYSTEM_TAG, "plan": plan, "total": str(price), "app_id": app_id, "page": RS1_PAGE}
     import time as _t
@@ -67937,7 +67938,7 @@ def _rs1_webhook_record(session: dict) -> bool:
                 if RS1_PLUS_CAP > 0 and _rs1_plus_count() > RS1_PLUS_CAP:
                     _rs1_owner_mail("★添削つきコースが人数の上限を超えました",
                                     f"添削つきコースの支払いが、先着{RS1_PLUS_CAP}名を超えて記録されました（{_rs1_plus_count()}人目・同時に開いていた決済画面など）。"
-                                    f"受けるか、差額を返金して動画コースにするかを決めてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                                    f"受けるか、動画コースに変えるかを決めてください。動画コースに変えるときは、Stripe で差額の {RS1_PRICE_PLUS - RS1_PRICE_STD:,} 円を返金し、POST /api/admin/rs1/purchases/{row['id']}/status に plan=rs1-std（Claude に頼めます。差額の切りかえの支払いなら、その全額返金だけで戻ります）。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
                                     "rs1_plus_over_cap", {"session_id": sid})
             except Exception as e:
                 log.warning(f"[rs1] cap check failed: {type(e).__name__}")
@@ -68026,6 +68027,26 @@ def _rs1_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
     return {"paid_sessions": found, "missing": len(missing), "recorded": recorded, "skipped_refunded": len(refunded_skip), "dry_run": dry_run}
 
 
+def _rs1_settle_upgrades(c, row) -> list:
+    """動画コースの行 row を止めたとき、その上に乗せた差額 (同じメール・同じ期限) を整える。止めた行の id を返す。
+    ほかに期間中の動画コースが残っていれば (二重払いの片方だけの返金)、差額は生かして期限だけ残った動画コースに合わせる。"""
+    c.execute("SELECT id, view_until FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'paid' AND view_until = ?",
+              (row["email"], row["view_until"]))
+    ups = [r["id"] for r in c.fetchall()]
+    if not ups:
+        return []
+    c.execute("SELECT MAX(view_until) AS vu FROM rs1_purchases WHERE email = ? AND plan = 'rs1-std' AND status = 'paid' AND id <> ?",
+              (row["email"], row["id"]))
+    left = c.fetchone()
+    keep = str((left["vu"] if left else "") or "")[:10]
+    for uid in ups:
+        if keep and keep >= _winter_today():
+            c.execute("UPDATE rs1_purchases SET view_until = ? WHERE id = ?", (min(keep, str(row["view_until"])[:10]), uid))
+        else:
+            c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+    return [] if keep and keep >= _winter_today() else ups
+
+
 def _rs1_on_refund(charge: dict) -> dict:
     """本体 webhook の charge.refunded から呼ぶ: 全額返金 → その決済を refunded (視聴が止まる)。一部返金は塾長に知らせるだけ。
     照会・DB の失敗は握りつぶさない (呼び出し側が 500 → Stripe が再送)。"""
@@ -68051,15 +68072,12 @@ def _rs1_on_refund(charge: dict) -> dict:
             c = conn.cursor()
             c.execute("SELECT id, email, plan, status, view_until FROM rs1_purchases WHERE session_id = ?", (sid,))
             row = c.fetchone()
-            if row and full and row["status"] == "paid":
-                c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+            if row and full:
+                if row["status"] == "paid":
+                    c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
                 if row["plan"] == "rs1-std":
-                    # もとの動画コースが無くなったら、その上に乗せた差額 (同じ期限) も止める (差額だけで見られるのを防ぐ)
-                    c.execute("SELECT id FROM rs1_purchases WHERE email = ? AND plan = 'rs1-upgrade' AND status = 'paid' AND view_until = ?",
-                              (row["email"], row["view_until"]))
-                    upgrade_ids = [r["id"] for r in c.fetchall()]
-                    for uid in upgrade_ids:
-                        c.execute("UPDATE rs1_purchases SET status = 'refunded' WHERE id = ?", (uid,))
+                    # 先に管理 API で止めてあっても、差額の確認はする (差額だけで見られるのを防ぐ)
+                    upgrade_ids = _rs1_settle_upgrades(c, row)
                 conn.commit()
         finally:
             conn.close()
@@ -68164,6 +68182,16 @@ def _rs1_notify_due(dry_run: bool = False) -> dict:
         _RS1_NOTIFY_LOCK.release()
 
 
+def _rs1_has_purchases() -> bool:
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT id FROM rs1_purchases LIMIT 1")
+        return c.fetchone() is not None
+    finally:
+        conn.close()
+
+
 async def _rs1_notify_scheduler():
     """📙 毎日 JST 8:27 に Stripe の取りこぼしを補ってから _rs1_notify_due (購入者がいなければ何も送らない)。"""
     log.info(f"[Rs1] notify scheduler started (JST {WINTER_NOTIFY_HOUR_JST}:27 daily)")
@@ -68174,7 +68202,7 @@ async def _rs1_notify_scheduler():
             target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=27, second=0, microsecond=0)
             if now_jst >= target:
                 # 販売を止めても (RS1_SALES_FROM を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
-                if RS1_SALES_FROM:
+                if RS1_SALES_FROM or await asyncio.to_thread(_rs1_has_purchases):
                     try:
                         sres = await asyncio.to_thread(_rs1_sync_from_stripe, 3, False)
                         log.info(f"[Rs1] stripe sync: {sres}")
@@ -68249,6 +68277,7 @@ def admin_rs1_purchases(authorization: Optional[str] = Header(None), x_cron_secr
 
 class Rs1PurchaseStatusIn(BaseModel):
     status: Optional[str] = None
+    plan: Optional[str] = None         # 'rs1-std' だけ (添削つきを、差額を返金して動画コースに変える)
     view_until: Optional[str] = None   # 'YYYY-MM-DD' (期限を延ばす・縮める)
 
 
@@ -68259,8 +68288,11 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
     _verify_admin_required(authorization)
     st = (payload.status or "").strip()
     vu = (payload.view_until or "").strip()
-    if not st and not vu:
-        raise HTTPException(status_code=400, detail="status か view_until を指定してください")
+    pn = (payload.plan or "").strip()
+    if not st and not vu and not pn:
+        raise HTTPException(status_code=400, detail="status・view_until・plan のどれかを指定してください")
+    if pn and pn != "rs1-std":
+        raise HTTPException(status_code=400, detail="plan は rs1-std だけです (添削つき→動画コース)")
     if st and st not in ("paid", "refunded"):
         raise HTTPException(status_code=400, detail="status は paid か refunded です")
     if vu:
@@ -68275,6 +68307,8 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
         row = c.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        if pn and row["plan"] != "rs1-plus":
+            raise HTTPException(status_code=400, detail="動画コースに変えられるのは rs1-plus の購入だけです")
         new_st = st or row["status"]
         old_vu = str(row["view_until"] or "")[:10]
         new_vu = vu or old_vu
@@ -68283,6 +68317,11 @@ def admin_rs1_purchase_status(purchase_id: int, payload: Rs1PurchaseStatusIn, re
             # 動画コースと差額の行は同じ期限で 1 組 → 期限を変えるときはそろえて動かす (片方だけずれると「添削つき」だけ先に消える等)
             c.execute("UPDATE rs1_purchases SET view_until = ? WHERE email = ? AND status = 'paid' AND view_until = ? AND id <> ?",
                       (new_vu, row["email"], old_vu, int(purchase_id)))
+        if pn:
+            c.execute("UPDATE rs1_purchases SET plan = 'rs1-std', amount = ? WHERE id = ?",
+                      (max(0, int(row["amount"] or 0) - (RS1_PRICE_PLUS - RS1_PRICE_STD)), int(purchase_id)))
+        if new_st == "refunded" and row["plan"] == "rs1-std":
+            _rs1_settle_upgrades(c, {"id": row["id"], "email": row["email"], "view_until": new_vu})
         conn.commit()
     finally:
         conn.close()
