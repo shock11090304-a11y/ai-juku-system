@@ -116,7 +116,7 @@ def main():
             conn.close()
         return rows
     def add(title, yid, pub, key):
-        r = client.post("/api/admin/course/videos", headers=ADMIN, json={"course_key": key, "title": title, "youtube_url": "https://youtu.be/" + yid, "publish_date": pub, "notify": False})
+        r = client.post("/api/admin/course/videos", headers=ADMIN, json={"course_key": key, "title": title, "youtube_url": "https://youtu.be/" + yid, "publish_date": pub, "notify": False, "material_url": "https://drive.google.com/drive/folders/TESTFOLDER"})
         assert r.status_code == 200, r.text[:200]
 
     # ---- A. 講座の表 ----
@@ -139,6 +139,16 @@ def main():
           and u("２０２６年度第２回　大問１（問1〜15）") == ("2026-2", "q1") and u("リスニング") is None and u("2026年度第1回") is None)
     EK2_FILES = [("2025年度第3回", n) for n in ("一次試験 全問解説（通し版）", "大問1 問1-15", "会話 問16-20", "長文 問21-29", "ライティング", "リスニング 問1-30")]
     check("A7. 完成版の名前の付け方で 6 種類に分かれる", len({u(f"{a} {b}") for a, b in EK2_FILES}) == 6 and None not in {u(f"{a} {b}") for a, b in EK2_FILES})
+
+    check("A8. 教材つきの講座は、教材URLの無い動画を本数に数えない (教材なしの準2級は数える)",
+          [mod._sv_ready_count(CS[k], [{"title": t_, "material_url": m_} for t_, m_ in v]) for k, v in
+           (("nr", [("第1回 x", ""), ("第2回 x", "https://e.example/")]), ("nw", [("第1回 x", None), ("第2回 x", "https://e.example/")]), ("ek2", [("2026年度第1回 リスニング", "")]))] == [1, 1, 1])
+    CS["ek2"].notify_lock.acquire()
+    try:
+        check("A9. お知らせの鍵は講座ごと・送信中なら始めず知らせる", mod._sv_notify_due(CS["ek2"]) == {"in_progress": True} and "in_progress" not in mod._sv_notify_due(CS["nr"], dry_run=True)
+              and client.post("/api/admin/sv/ek2/notify-due", headers=ADMIN, json={"dry_run": False}).json() == {"ok": True, "in_progress": True})
+    finally:
+        CS["ek2"].notify_lock.release()
 
     def titles(crs):
         if crs.code == "ek2":

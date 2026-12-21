@@ -69210,7 +69210,9 @@ def _sv_unit_ek2(title: str):
 class _SvCourse:
     """単品の動画講座 1 つ分の値 (SV_COURSES の 1 行)。"""
     def __init__(self, code, env, label, short, name, key, page, price, months, sku, product_name, units, unit_of, unit_word,
-                 mail_contents, mail_howto, ask_word, portal_note, price_fixed=True):
+                 mail_contents, mail_howto, ask_word, portal_note, price_fixed=True, needs_material=False):
+        self.needs_material = needs_material            # True = 教材 (PDF) も商品の一部。教材URL の無い動画は「そろった本数」に数えない
+        self.notify_lock = threading.Lock()             # お知らせの送信は講座ごとに 1 つずつ
         self.code, self.env, self.label, self.short, self.name, self.key, self.page = code, env, label, short, name, key, page
         self.price, self.months, self.sku, self.product_name, self.price_fixed = price, months, sku, product_name, price_fixed
         self.units, self.unit_of, self.unit_word, self.total = frozenset(units), unit_of, unit_word, len(units)
@@ -69229,23 +69231,23 @@ SV_COURSES = {c_.code: c_ for c_ in (
               key="ek2-kakomon", page="eiken-p2-kakomon", price=2980, months=5, sku="ek2-set3",
               product_name="3回分セット（2025年度第3回・2026年度第1回・2026年度第2回の一次試験）",
               units=[(r_, p_) for r_ in ("2025-3", "2026-1", "2026-2") for p_, _w in _SV_EK2_PARTS], unit_of=_sv_unit_ek2, unit_word="3回分の解説動画",
-              mail_contents="解説動画18本（1回分を通して見る動画3本と、大問ごとの動画15本）",
+              mail_contents="解説動画18本（1回分を通して見る動画3本と、それを分野ごとに分けた動画15本）",
               mail_howto="動画の画面に問題と選択肢を出すので、動画だけで学習できます。紙で解きたいときは、英検の公式サイトで公開されている過去問をお使いください。",
-              ask_word="", portal_note="回ごとに「1回分を通して」の動画と、大問ごとの動画が並びます。問題と選択肢は動画の画面に出ます。"),
-    # 📕 難関大 英語長文 (全15回)。★値段は塾長の返事待ち (12-21)。決まるまで price_fixed=False で入口は開かない
+              ask_word="", portal_note="回ごとに「1回分を通して」の動画と、それを分野ごとに分けた動画が並びます。問題と選択肢は動画の画面に出ます。"),
+    # 📕 難関大 英語長文 (全15回)
     _SvCourse(code="nr", env="NR", label="難関大 論理で読む英語長文", short="難関大 英語長文", name="難関大 論理で読む英語長文（全15回）",
-              key="nr-ronri", page="nankan-reading", price=14800, months=12, sku="nr-std", price_fixed=False,
+              key="nr-ronri", page="nankan-reading", price=14800, months=12, sku="nr-std",
               product_name="全15回（授業動画15本＋PDF 75点）", units=range(1, 16), unit_of=_sv_unit_lesson, unit_word="全15回",
               mail_contents="全15回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
               mail_howto="各回は、はじめに「本文と設問」を自分で解いてから動画をご覧ください。第1回から順に進めるのがおすすめです。",
-              ask_word="難関大 英語長文", portal_note=_SV_NANKAN_PORTAL.format(first="本文と設問")),
-    # ✍️ 難関大 英作文 (全15回)。★値段は塾長の返事待ち (12-21)
+              ask_word="難関大 英語長文", portal_note=_SV_NANKAN_PORTAL.format(first="本文と設問"), needs_material=True),
+    # ✍️ 難関大 英作文 (全15回)
     _SvCourse(code="nw", env="NW", label="難関大 英作文", short="難関大 英作文", name="難関大 英作文（全15回）",
-              key="nw-eisaku", page="nankan-writing", price=14800, months=12, sku="nw-std", price_fixed=False,
+              key="nw-eisaku", page="nankan-writing", price=14800, months=12, sku="nw-std",
               product_name="全15回（授業動画15本＋PDF 75点）", units=range(1, 16), unit_of=_sv_unit_lesson, unit_word="全15回",
               mail_contents="全15回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
               mail_howto="各回は、はじめに「問題」を自分で書いてから動画をご覧ください。第1回から順に進めるのがおすすめです。",
-              ask_word="難関大 英作文", portal_note=_SV_NANKAN_PORTAL.format(first="問題")),
+              ask_word="難関大 英作文", portal_note=_SV_NANKAN_PORTAL.format(first="問題"), needs_material=True),
 )}
 _SV_BY_TAG = {c_.tag: c_ for c_ in SV_COURSES.values()}
 _SV_BY_KEY = {c_.key: c_ for c_ in SV_COURSES.values()}
@@ -69359,7 +69361,7 @@ def _sv_ready_count(crs, videos: list) -> int:
     got = set()
     for v in videos or []:
         u = crs.unit_of(str(v.get("title") or ""))
-        if u in crs.units:
+        if u in crs.units and (not crs.needs_material or str(v.get("material_url") or "").strip()):
             got.add(u)
     return len(got)
 
@@ -69581,7 +69583,7 @@ def _sv_webhook_record(session: dict) -> bool:
         n_ready = _sv_ready_count(crs, ready)
         if n_ready < crs.total:
             _sv_owner_mail(crs, "★動画がそろっていないのに支払いがありました",
-                           f"{crs.short}の支払いがありましたが、視聴ページに公開中の動画が {n_ready} 本分しかありません（全{crs.total}本・登録漏れ・公開日の誤り・題の書き方）。"
+                           f"{crs.short}の支払いがありましたが、視聴ページに公開中の動画が {n_ready} 本分しかありません（全{crs.total}本・登録漏れ・公開日の誤り・題の書き方{'・教材URLの入れ忘れ' if crs.needs_material else ''}）。"
                            f"CEO の 🎥 欄で確かめてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}", "sv_sold_without_videos", {"session_id": sid})
         lines = [f"{crs.label}のお申し込みとお支払い（{amount:,}円・税込）を確認しました。ありがとうございます。", "",
                  (f"{crs.mail_contents}は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
@@ -69696,13 +69698,10 @@ def _sv_on_refund(charge: dict) -> dict:
     return {"full": full, "purchase_id": row["id"] if row else None, "updated": bool(full and row)}
 
 
-_SV_NOTIFY_LOCK = threading.Lock()
-
-
 def _sv_notify_due(crs, dry_run: bool = False) -> dict:
     """今日までに公開された講座の動画のうち、期間中の購入者にまだ知らせていないものを 1 人 1 通にまとめて送る
     (ep1 と同じ台帳 course_video_notices・「知らせない」の印は飛ばす)。全部そろえて売るので、ふだんは差し替え・追加のときだけ動く。"""
-    if not _SV_NOTIFY_LOCK.acquire(blocking=False):
+    if not crs.notify_lock.acquire(blocking=False):
         return {"in_progress": True}
     try:
         buyers = _sv_buyers(crs)
@@ -69775,7 +69774,7 @@ def _sv_notify_due(crs, dry_run: bool = False) -> dict:
         log.info(f"[sv] notify due recipients={result['recipients']} sent={result['sent']} failed={result['failed']}")
         return result
     finally:
-        _SV_NOTIFY_LOCK.release()
+        crs.notify_lock.release()
 
 
 async def _sv_notify_scheduler():
@@ -69834,6 +69833,8 @@ def admin_sv_notify_due(code: str, request: Request, payload: Optional[WinterNot
     if payload is None or payload.dry_run:
         return {"ok": True, **_sv_notify_due(crs, dry_run=True)}
     preview = _sv_notify_due(crs, dry_run=True)
+    if preview.get("in_progress"):
+        return {"ok": True, **preview}
     threading.Thread(target=_sv_notify_due, args=(crs,), daemon=True, name=f"sv-{crs.code}-notify-due").start()
     return {"ok": True, "background": True, **preview}
 
