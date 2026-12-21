@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""🎞 単品の動画講座 (SV_COURSES: 英検準2級 過去問 ek2・難関大 英語長文 nr・難関大 英作文 nw) の回帰テスト。
+"""🎞 単品の動画講座 (SV_COURSES: 英検準2級 過去問 ek2・難関大 英語長文 nr・難関大 英作文 nw・現代文読解 gd) の回帰テスト。
 in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネットワーク不要)。難関大 英文解釈 (test_ej_eikaishaku_course.py) と同じ見方を、講座ごとにくり返す。
 
   A. 講座の表: キー・タグ・ページが重ならない。塾長が決めた値 (ek2 = 2,980円・5か月・18本)
@@ -39,7 +39,7 @@ def load_main():
         "DB_PATH": tmpdb, "DATABASE_URL": "", "STRIPE_SECRET_KEY": "sk_test_dummy_for_sv", "STRIPE_WEBHOOK_SECRET": "",
         "MONITORING_ENABLED": "0", "POST_DEPLOY_SMOKE_ENABLED": "0", "EXAM_QUESTIONS_ENABLED": "0",
         "RESEND_API_KEY": "re_dummy", "BASE_URL": "https://example.invalid", "WINTER_SITE_URL": "https://site.example.invalid",
-        "EK2_SALES_FROM": "", "NR_SALES_FROM": "", "NW_SALES_FROM": "",
+        "EK2_SALES_FROM": "", "NR_SALES_FROM": "", "NW_SALES_FROM": "", "GD_SALES_FROM": "",
     })
     spec = importlib.util.spec_from_file_location("aijuku_main_sv", MAIN_PY)
     mod = importlib.util.module_from_spec(spec)
@@ -124,7 +124,7 @@ def main():
     others = [mod.EP1_COURSE_KEY, mod.EP2_COURSE_KEY, mod.EG2_COURSE_KEY, mod.HM1_COURSE_KEY, mod.HM2_COURSE_KEY, mod.EJ_COURSE_KEY, mod.RS1_COURSE_KEY]
     othertags = [mod.EP1_SYSTEM_TAG, mod.EP2_SYSTEM_TAG, mod.EG2_SYSTEM_TAG, mod.HM1_SYSTEM_TAG, mod.HM2_SYSTEM_TAG, mod.EJ_SYSTEM_TAG, mod.RS1_SYSTEM_TAG,
                  mod.NM_SYSTEM_TAG, mod.KT_SYSTEM_TAG, mod.WINTER_SYSTEM_TAG, mod.COURSE_SYSTEM_TAG]
-    check("A1. 3 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw"] and all(k == v.code for k, v in CS.items()))
+    check("A1. 4 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw", "gd"] and all(k == v.code for k, v in CS.items()))
     for attr in ("key", "tag", "page", "sku", "env", "label", "short"):
         vals = [getattr(x, attr) for x in CS.values()]
         check(f"A2. {attr} が講座どうしで重ならない", len(set(vals)) == len(vals), vals)
@@ -133,6 +133,12 @@ def main():
     e = CS["ek2"]
     check("A4. 準2級 過去問は塾長の決定どおり (2,980円・5か月・18本・質問なし・値段は確定)", (e.price, e.months, e.total, e.ask_word, e.price_fixed) == (2980, 5, 18, "", True))
     check("A5. 難関大の2講座は 15 回・12か月・質問は公式LINE", all((CS[k].total, CS[k].months) == (15, 12) and CS[k].ask_word for k in ("nr", "nw")))
+    g = CS["gd"]
+    check("A5b. 現代文読解は 7,500円・12回・12か月・PDF つき・質問は公式LINE。記述編 (第13回〜) は本数に数えない",
+          (g.price, g.total, g.months, g.ask_word, g.needs_material, g.price_fixed) == (7500, 12, 12, "現代文読解", True, True)
+          and mod._sv_ready_count(g, [{"title": f"第{n:02d}回 x", "material_url": "https://e.example/"} for n in range(1, 18)]) == 12
+          and mod._sv_ready_count(g, [{"title": "【現代文読解】第01回 x", "material_url": "https://e.example/"}]) == 0)
+    check("A5c. 月額の国語はそのまま (別の講座キー)", g.key != "sp-kokugo" and "sp-kokugo" in mod.SP_SUBJECTS)
     u = mod._sv_unit_ek2
     check("A6. 準2級の題の読み取り (大問ごとの語が先・全角・空白・回が無ければ数えない)",
           u("2025年度第3回 通し版（全問解説）") == ("2025-3", "full") and u("2026年度 第1回 全問解説 会話（問16〜20）") == ("2026-1", "talk")

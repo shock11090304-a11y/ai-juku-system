@@ -69217,7 +69217,7 @@ class _SvCourse:
         self.price, self.months, self.sku, self.product_name, self.price_fixed = price, months, sku, product_name, price_fixed
         self.units, self.unit_of, self.unit_word, self.total = frozenset(units), unit_of, unit_word, len(units)
         self.mail_contents, self.mail_howto, self.ask_word, self.portal_note = mail_contents, mail_howto, ask_word, portal_note
-        self.tag = "juku-payment-" + {"ek2": "eikenp2kakomon", "nr": "nankanreading", "nw": "nankanwriting"}.get(code, code)
+        self.tag = "juku-payment-" + {"ek2": "eikenp2kakomon", "nr": "nankanreading", "nw": "nankanwriting", "gd": "gendaibun"}.get(code, code)
         self.sales_from = os.getenv(f"{env}_SALES_FROM", "").strip()   # 例 "2026-12-24"。空 = 販売前 (決済画面を作らない)
         if self.sales_from and not _EP1_DATE_RE.match(self.sales_from):
             log.error(f"[sv] {env}_SALES_FROM の形が違います (YYYY-MM-DD): {self.sales_from!r} — 販売の入口は閉じたまま")
@@ -69248,6 +69248,15 @@ SV_COURSES = {c_.code: c_ for c_ in (
               mail_contents="全15回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
               mail_howto="各回は、はじめに「問題」を自分で書いてから動画をご覧ください。第1回から順に進めるのがおすすめです。",
               ask_word="難関大 英作文", portal_note=_SV_NANKAN_PORTAL.format(first="問題"), needs_material=True),
+    # 📖 現代文読解 (全12回)。同じ12本は科目の月額プラン (国語・sp-kokugo) にも入っている。記述編 (第13〜17回) は入れない。
+    #   動画の最後の「塾生アプリで質問」は通塾生向けの案内なので、買った人の質問の窓口はメールと視聴ページで伝える
+    _SvCourse(code="gd", env="GD", label="現代文読解", short="現代文読解", name="現代文読解（全12回）",
+              key="gd-gendaibun", page="gendaibun", price=7500, months=12, sku="gd-std",
+              product_name="全12回（授業動画12本＋PDF 60点）", units=range(1, 13), unit_of=_sv_unit_lesson, unit_word="全12回",
+              mail_contents="全12回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
+              mail_howto="各回の PDF は、問題冊子・解答用紙・解答解説・授業ノート・授業ノートの答えです。動画を見ながら問題冊子を使い、「考えよう」や設問の画面で動画を止めて自分で答えを出してください。第1回から順に進めるのがおすすめです。",
+              ask_word="現代文読解", portal_note=("第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、テキストと授業ノートの PDF を開けます。問題冊子を手元に置いて、"
+                                             "「考えよう」や設問の画面で動画を止めながら進めてください。動画の最後の「塾生アプリで質問」は通塾生向けの案内です。この講座のご質問は公式 LINE へお送りください。"), needs_material=True),
 )}
 _SV_BY_TAG = {c_.tag: c_ for c_ in SV_COURSES.values()}
 _SV_BY_KEY = {c_.key: c_ for c_ in SV_COURSES.values()}
