@@ -69224,7 +69224,8 @@ class _SvCourse:
 
 
 _SV_NANKAN_PORTAL = ("第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、その回のテキストと授業ノートの PDF を開けます。"
-                     "先に「{first}」を自分で解いてから動画をご覧ください。")
+                     "先に「{first}」を自分で解いてから動画をご覧ください。"
+                     "動画の最後の「塾生アプリのメッセージ」で質問する案内は通塾生向けです。この講座のご質問は公式 LINE へお送りください。")
 SV_COURSES = {c_.code: c_ for c_ in (
     # 📘 英検準2級 過去問 (塾長 11-29: ステップアップ講座とは別売り・3回分セットだけ・支払いから 5 か月)
     _SvCourse(code="ek2", env="EK2", label="英検準2級 過去問 解説動画", short="英検準2級 過去問", name="英検準2級 過去問 解説動画（3回分）",
@@ -69605,6 +69606,7 @@ def _sv_webhook_record(session: dict) -> bool:
         if crs.ask_word:
             lines += ["", f"動画の内容のご質問は、視聴期間中、公式 LINE（{COURSE_LINE_URL}）で受け付けます。最初のメッセージで「{crs.ask_word}」と、"
                       "お申し込みのメールアドレスを送ってください（2営業日以内に返信します。答案の添削は含みません）。"]
+        lines += ["", f"リンクの期限が切れたあとは、視聴ページ（{_course_portal_url()}）でお支払い時のメールアドレスを入力すると、新しいリンクが届きます。"]
         res = _course_send_login_link(member, intro="\n".join(lines),
                                       subject=f"【トリリオン英語塾】{crs.label} お支払いの確認と視聴ページのご案内")
         if res.get("sent") and ready:

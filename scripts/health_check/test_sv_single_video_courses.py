@@ -381,6 +381,8 @@ def main():
     # ---- H. 共通の画面 ----
     ver = (re.search(r"app\.js\?v=(\d{8})", read("payment/index.html")) or [None, ""])[1]
     check("H4. 月謝アプリの ?v= を上げた・取込で使っている", ver >= "20261221" and "!SV_TAGS.includes(" in app_js)
+    check("H8. 差し替えた回も「第N回」の順に並べる", "b.videos.every(no)" in cvh and cvh.index("videos.reverse()") < cvh.index("b.videos.every(no)"))
+    check("H9. 難関大の2講座の説明に、動画の最後の質問の案内の断りがある", all("公式 LINE へお送りください" in CS[k].portal_note for k in ("nr", "nw")))
     check("H5. 視聴ページが me.sv の説明と期限を出す", "(me.sv || [])" in cvh and 'id="svNotes"' in cvh and "w.view_until" in cvh and "英検準2級 過去問 解説動画・" in cvh)
     check("H6. CEO の選択肢の見出し", "準2級の過去問 ほか単品の動画講座" in read("ceo.html"))
     block = msrc.split("# 🎞 単品の動画講座 (コース 1 つ", 1)[1].split("# 📐 高校数学 文系の基礎講座 見放題パス (モニター販売", 1)[0]

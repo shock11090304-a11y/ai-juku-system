@@ -320,6 +320,13 @@
         (me.courses || []).forEach(function (c) { byCourse[c.key] = { name: c.name, videos: [] }; });
         (me.videos || []).forEach(function (v) { if (byCourse[v.course_key]) byCourse[v.course_key].videos.push(v); });
         Object.keys(winter).forEach(function (k) { if (byCourse[k]) byCourse[k].videos.reverse(); });
+        // 🎞 単品の動画講座: 題が全部「第N回 …」なら回の番号順に並べる (差し替えで登録し直した回が最後に回らないように)
+        (me.sv || []).forEach(function (w) {
+          var b = byCourse[w.key];
+          if (!b) return;
+          var no = function (v) { var m = /^\s*第\s*0*(\d{1,2})\s*回/.exec(v.title || ''); return m ? +m[1] : 0; };
+          if (b.videos.every(no)) b.videos = b.videos.map(function (v, i) { return [no(v), i, v]; }).sort(function (x, y) { return x[0] - y[0] || x[1] - y[1]; }).map(function (x) { return x[2]; });
+        });
         var html = '';
         Object.keys(byCourse).forEach(function (k) {
           var b = byCourse[k];
