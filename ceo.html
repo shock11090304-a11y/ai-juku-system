@@ -14917,7 +14917,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
     function addEp2Options(list) {
       var sel = document.getElementById('cvCourse');
       if (!list.length || sel.querySelector('optgroup[data-ep2]')) return;
-      var g = document.createElement('optgroup'); g.label = '英検講座（準2級・2級・準1級）・数学の見放題パス・演習パス・難関大 英文解釈'; g.setAttribute('data-ep2', '1');
+      var g = document.createElement('optgroup'); g.label = '英検講座（準2級・2級・準1級）・数学の見放題パス・演習パス・難関大 英文解釈・準2級の過去問 ほか単品の動画講座'; g.setAttribute('data-ep2', '1');
       list.forEach(function (c) { var o = document.createElement('option'); o.value = c.key; o.textContent = '📗 ' + c.name + '（視聴期間中 ' + c.active_members + ' 名）'; g.appendChild(o); });
       sel.appendChild(g);
     }

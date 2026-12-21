@@ -2399,6 +2399,25 @@ def init_db():
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_ej_purchases_session ON ej_purchases(session_id);
     CREATE INDEX IF NOT EXISTS idx_ej_purchases_email ON ej_purchases(email);
+    -- 🎞 単品の動画講座 (/api/sv/(code)/checkout・SV_COURSES・2026-12-21) の購入記録。course = 講座の code (ek2・nr・nw …)。
+    --   view_until = 視聴期限 (JST の日付・支払い日+その講座の月数)。student_id 列なし。
+    CREATE TABLE IF NOT EXISTS sv_purchases (
+        id {pk},
+        course TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT DEFAULT '',
+        plan TEXT DEFAULT '',
+        amount INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'paid',
+        app_id TEXT DEFAULT '',
+        livemode INTEGER DEFAULT 1,
+        paid_at TIMESTAMP,
+        view_until TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sv_purchases_session ON sv_purchases(session_id);
+    CREATE INDEX IF NOT EXISTS idx_sv_purchases_course_email ON sv_purchases(course, email);
     -- 📐 高校数学 文系の基礎講座 見放題パス (モニター・単発の買い切り・/api/hm1/checkout・2026-12-04) の購入記録。
     --   plan = hm1-monitor。view_until = 視聴期限 (全員 HM1_VIEW_UNTIL)。先着の数 = livemode=1 の paid の行。
     --   student_id 列なし (_ORPHAN_SWEEP_TABLES 対象外)。
@@ -4368,6 +4387,11 @@ async def _start_background_tasks():
         task = asyncio.create_task(_ej_notify_scheduler())
         _BACKGROUND_TASKS.append(task)
         log.info("[Startup] Eikaishaku course notify scheduler launched")
+    # 🎞 単品の動画講座のお知らせ (毎日 JST 8:22・購入者がいなければ何も送らない)。SV_NOTIFY_ENABLED=0 で止める
+    if os.getenv("SV_NOTIFY_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"):
+        task = asyncio.create_task(_sv_notify_scheduler())
+        _BACKGROUND_TASKS.append(task)
+        log.info("[Startup] Single video course notify scheduler launched")
     # 📐 数学の見放題パスのお知らせ (毎日 JST 8:12・購入者がいなければ何も送らない)。HM1_NOTIFY_ENABLED=0 で止める
     if os.getenv("HM1_NOTIFY_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"):
         task = asyncio.create_task(_hm1_notify_scheduler())
@@ -36107,7 +36131,7 @@ def stripe_webhook(
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="kt purchase record failed (Stripe will retry)")
         _ep_rec = {EP2_SYSTEM_TAG: _ep2_webhook_record, EP1_SYSTEM_TAG: _ep1_webhook_record, EG2_SYSTEM_TAG: _eg2_webhook_record, HM1_SYSTEM_TAG: _hm1_webhook_record,
-                   HM2_SYSTEM_TAG: _hm2_webhook_record, NM_SYSTEM_TAG: _nm_webhook_record, EJ_SYSTEM_TAG: _ej_webhook_record, RS1_SYSTEM_TAG: _rs1_webhook_record}.get(_meta_system)   # 英検・数学・教材・英文解釈
+                   HM2_SYSTEM_TAG: _hm2_webhook_record, NM_SYSTEM_TAG: _nm_webhook_record, EJ_SYSTEM_TAG: _ej_webhook_record, RS1_SYSTEM_TAG: _rs1_webhook_record, **{k: _sv_webhook_record for k in _SV_BY_TAG}}.get(_meta_system)   # 英検・数学・教材・英文解釈
         if _ep_rec and session.get("payment_status") in ("paid", "no_payment_required"):
             if not _ep_rec(session):
                 _stripe_event_forget(event_id)
@@ -36837,6 +36861,15 @@ def stripe_webhook(
                 _refund_fail_alert("英語長文 第1段", event_id, charge, _rs1_re)
                 _stripe_event_forget(event_id)
                 raise HTTPException(status_code=500, detail="rs1 refund handling failed (Stripe will retry)")
+        if ((charge.get("metadata") or {}).get("system") or "").strip() in _SV_BY_TAG:
+            # 🎞 単品の動画講座の返金 → 視聴を止める (失敗は 500 で再送)
+            try:
+                _sv_on_refund(charge)
+            except Exception as _sv_e:
+                log.error(f"[sv] refund handling failed: {type(_sv_e).__name__}: {str(_sv_e)[:200]}")
+                _refund_fail_alert(_SV_BY_TAG[charge["metadata"]["system"].strip()].short, event_id, charge, _sv_e)
+                _stripe_event_forget(event_id)
+                raise HTTPException(status_code=500, detail="sv refund handling failed (Stripe will retry)")
         if ((charge.get("metadata") or {}).get("system") or "").strip() == EJ_SYSTEM_TAG:
             # 📘 難関大 英文解釈の返金 → 視聴を止める (失敗は 500 で再送)
             try:
@@ -62256,7 +62289,7 @@ COURSE_NOTIFY_INLINE_MAX = 15   # これを超える宛先はバックグラウ�
 def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = False) -> list:
     """お知らせの宛先 = その講座の有効受講者。resend_all=False なら、この動画をまだ受け取っていない人だけ。
     ❄️ 冬期講習の講座 (w26-…) は、その講座を買った人 (paid・視聴期間内) が宛先。"""
-    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) or _nm_is_key(course_key):
+    if _winter_is_video_key(course_key) or course_key in KT_COURSES or course_key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY, *_SV_BY_KEY) or _nm_is_key(course_key):
         buyers = (_winter_buyers() if _winter_is_video_key(course_key) else _ep2_buyers() if course_key == EP2_COURSE_KEY
                   else _nm_buyers() if _nm_is_key(course_key)
                   else _ep1_buyers() if course_key == EP1_COURSE_KEY
@@ -62265,6 +62298,7 @@ def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = Fa
                   else _hm2_buyers() if course_key == HM2_COURSE_KEY
                   else _ej_buyers() if course_key == EJ_COURSE_KEY
                   else _rs1_buyers() if course_key == RS1_COURSE_KEY
+                  else _sv_buyers(_SV_BY_KEY[course_key]) if course_key in _SV_BY_KEY
                   else _kt_buyers())   # 📝 過去問は kt_purchases・📗 英検準2級は ep2_purchases・準1級は ep1_purchases の購入者
         done = set()
         if not resend_all:
@@ -62727,7 +62761,7 @@ def course_login_request(payload: CourseLoginRequest, request: Request):
             return generic
     member = _course_member_refresh(email)
     if not member and (_winter_keys_for_email(email) or _kt_keys_for_email(email) or _ep2_keys_for_email(email)
-                       or _ep1_keys_for_email(email) or _eg2_keys_for_email(email) or _hm1_keys_for_email(email) or _hm2_keys_for_email(email) or _ej_keys_for_email(email) or _rs1_keys_for_email(email)
+                       or _ep1_keys_for_email(email) or _eg2_keys_for_email(email) or _hm1_keys_for_email(email) or _hm2_keys_for_email(email) or _ej_keys_for_email(email) or _rs1_keys_for_email(email) or _sv_member_list(email)
                        or _nm_keys_for_email(email)):
         member = _winter_ensure_member(email)   # ❄️📝 講習・過去問の購入はあるのに行が無い (記録の途中で落ちた等) → ここで用意
     member = _course_member_with_access(member)
@@ -62862,6 +62896,8 @@ def course_me(authorization: Optional[str] = Header(None)):
             "ej_view_until": (member.get("ej_until") or None) if member.get("ej") else None,
             "rs1": [{"key": k, "name": _course_key_name(k)} for k in (member.get("rs1") or [])],
             "rs1_view_until": (member.get("rs1_until") or None) if member.get("rs1") else None,
+            # 🎞 単品の動画講座: [{key, name, note, view_until}] (期限は講座ごと・人ごと)
+            "sv": member.get("sv") or [],
             # 📚 教材の直販: 買った教材 (PDF だけの行は youtube_id が空)
             "nm": [{"key": k, "name": _course_key_name(k)} for k in (member.get("nm") or [])],
             "nm_view_until": NM_VIEW_UNTIL if member.get("nm") else None,
@@ -62876,7 +62912,7 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     _check_rate_limit_ip(request, bucket="course_admin", limit=60, window=60)
     _verify_admin_required(authorization)
     key = (payload.course_key or "").strip()
-    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) and not _nm_is_key(key):
+    if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY, *_SV_BY_KEY) and not _nm_is_key(key):
         raise HTTPException(status_code=400, detail="講座の指定が不正です")
     title = _sanitize_text(payload.title, 200)
     if not title:
@@ -62911,7 +62947,7 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     finally:
         conn.close()
     result = {"ok": True, "id": vid, "youtube_id": yid, "publish_date": pub, "notified": None}
-    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY) or _nm_is_key(key)) and payload.notify is False:
+    if (_winter_is_video_key(key) or key in KT_COURSES or key in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY, *_SV_BY_KEY) or _nm_is_key(key)) and payload.notify is False:
         # ❄️📝 「知らせる」を外して登録した講習・過去問の動画は、配信日の朝のまとめでも知らせない (印を台帳に残す)
         try:
             _winter_mark_noticed(_WINTER_NOAUTO, [vid])
@@ -62996,6 +63032,7 @@ def admin_course_video_list(authorization: Optional[str] = Header(None)):
                    {"key": HM2_COURSE_KEY, "name": HM2_COURSE_NAME, "active_members": len(_h2b)},   # 📐 数学の演習パスも
                    {"key": EJ_COURSE_KEY, "name": EJ_COURSE_NAME, "active_members": len(_ejb)},   # 📘 難関大 英文解釈も
                    {"key": RS1_COURSE_KEY, "name": RS1_COURSE_NAME, "active_members": len(_rs1b)}]   # 📙 英語長文 第1段も
+    ep2_courses += [{"key": crs.key, "name": crs.name, "active_members": len(_sv_buyers_safe(crs))} for crs in SV_COURSES.values()]   # 🎞 単品の動画講座も
     try:
         _nmb = _nm_buyers()
     except Exception:
@@ -63135,6 +63172,7 @@ def admin_course_members(authorization: Optional[str] = Header(None)):
         _rs1b = _rs1_buyers()
     except Exception:
         _rs1b = {}
+    _svb = [(crs, _sv_buyers_safe(crs)) for crs in SV_COURSES.values()]
     for m in members:
         m["course_names"] = [COURSE_KEYS[k] for k in m["courses"]]
         _wk = (_wb.get(m["email"]) or {}).get("keys") or set()
@@ -63161,6 +63199,9 @@ def admin_course_members(authorization: Optional[str] = Header(None)):
         _rs1u = (_rs1b.get(m["email"]) or {}).get("until") or ""
         if _rs1u:
             m["ep2_names"].append(f"{RS1_COURSE_NAME}（{_rs1u}まで）")   # 📙 英語長文 第1段も
+        for crs, _b in _svb:   # 🎞 単品の動画講座も
+            if m["email"] in _b:
+                m["ep2_names"].append(f"{crs.name}（{_b[m['email']]['until']}まで）")
         m["ending_list"] = [{"key": k, "name": COURSE_KEYS[k], "end": m["ending"][k]} for k in m["courses"] if k in m["ending"]]
     return {"members": members, "notify_toggle": _table_has_column("course_members", "notify_off")}
 
@@ -63419,6 +63460,8 @@ def _course_key_name(key: str) -> str:
         return HM2_COURSE_NAME
     if key == EJ_COURSE_KEY:
         return EJ_COURSE_NAME
+    if key in _SV_BY_KEY:
+        return _SV_BY_KEY[key].name
     return key
 
 
@@ -63862,17 +63905,18 @@ def _course_member_with_access(member: Optional[dict]) -> Optional[dict]:
     _rs1a = _rs1_access(member["email"])   # 📙 英語長文 第1段 (期限は人ごと)
     member["rs1"] = [RS1_COURSE_KEY] if _rs1a["until"] else []
     member["rs1_until"] = _rs1a["until"]
+    member["sv"] = _sv_member_list(member["email"])   # 🎞 単品の動画講座 (期限は講座ごと・人ごと)
     member["nm"] = _nm_keys_for_email(member["email"])   # 📚 教材の直販
     # 🧮 科目の月額プラン: 通塾生のオプションの人 (塾長が CEO で付けた) は全科目パスと同じ科目が見られる。
     #   ★すでに月額で同じ科目を契約していれば、そちらに任せて重ねない (視聴ページに同じ講座が 2 回出ないように)
     member["spg"] = [k for k in _sp_grant_keys(member["email"]) if k not in (member["courses"] if member["status"] == "active" else [])]
-    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["eg2"] or member["hm1"] or member["hm2"] or member["ej"] or member["rs1"] or member["nm"] or member["spg"]:
+    if (member["status"] == "active" and member["courses"]) or member["winter"] or member["kt"] or member["ep2"] or member["ep1"] or member["eg2"] or member["hm1"] or member["hm2"] or member["ej"] or member["rs1"] or member["sv"] or member["nm"] or member["spg"]:
         return member
     return None
 
 
 def _course_member_all_keys(member: dict) -> list:
-    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("rs1") or []) + list(member.get("nm") or []) + list(member.get("spg") or [])
+    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("rs1") or []) + [x["key"] for x in (member.get("sv") or [])] + list(member.get("nm") or []) + list(member.get("spg") or [])
 
 
 def _winter_buyers() -> dict:
@@ -69120,6 +69164,742 @@ def admin_ej_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, req
         new_st = st or row["status"]
         new_vu = vu or str(row["view_until"] or "")[:10]
         c.execute("UPDATE ej_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "id": int(purchase_id), "status": new_st, "view_until": new_vu}
+
+
+# ==========================================================================
+# 🎞 単品の動画講座 (コース 1 つ・1 回払い・支払いから○か月) をまとめて売る仕組み (2026-12-21 塾長「出来上がった動画は随時アップして販売できるように」)
+# ==========================================================================
+#   難関大 英文解釈 (ej) の仕組みを写し、講座ごとの違いを SV_COURSES の表に出した。講座を足すときは、この表に 1 つ足す
+#   (ほかに要るのは legal.html の特商法の節・payment/app.js の除外タグ・申込ページだけ)。
+#   流れ: 申込ページ (Netlify) → POST /api/sv/{code}/checkout → Stripe Checkout (mode=payment・1 回)
+#   → 本体 webhook が sv_purchases (course 列つき) に記録して視聴ページのログインリンクを送る → 視聴ページ (course-videos.html の me.sv)。
+#   ★金額・期間の正はこの表。申込ページ・特商法の表示は同じ値にする
+#     (下書きの道具「🏫 運営・集客/単品の動画講座_申込ページ_下書き/値段を決める.py」が、表・特商法・ページをまとめて直す)。
+#   - 入口が開く条件: price_fixed (塾長が値段を決めた) かつ env {ENV}_SALES_FROM の日付が来ている かつ 動画が全部公開済み。
+#     {ENV}_CHECKOUT_ENABLED=0 でその講座だけ止まる。
+#   - 視聴期限は人ごと: 支払った日 (JST) + months か月。返金: 原則なし・Stripe で全額返金 → charge.refunded で視聴を止める。
+#   - 買った人の course_members 行は status='canceled'・courses=[] のまま (_winter_ensure_member。月額講座を解約にしない)。
+SV_SITE_URL = os.getenv("SV_SITE_URL", WINTER_SITE_URL).rstrip("/")
+_SV_LESSON_RE = re.compile(r"^\s*第\s*0*(\d{1,2})\s*回")
+_SV_EK2_ROUND_RE = re.compile(r"(20\d\d)\s*年度\s*第\s*(\d)\s*回")
+_SV_EK2_PARTS = (("q1", ("大問1",)), ("talk", ("会話",)), ("read", ("長文",)), ("write", ("ライティング",)), ("listen", ("リスニング",)), ("full", ("通し", "通して", "全問解説")))   # 大問の語を先に見る (「全問解説 会話」は大問ごとの方)
+
+
+def _sv_unit_lesson(title: str):
+    """題の頭の「第N回」→ N。"""
+    m = _SV_LESSON_RE.match(title)
+    return int(m.group(1)) if m else None
+
+
+def _sv_unit_ek2(title: str):
+    """「2026年度第1回 会話（問16〜20）」→ ("2026-1", "talk")。回か大問が読めなければ None。"""
+    title = unicodedata.normalize("NFKC", title)
+    m = _SV_EK2_ROUND_RE.search(title)
+    if not m:
+        return None
+    for part, words in _SV_EK2_PARTS:
+        if any(w in title for w in words):
+            return (f"{m.group(1)}-{m.group(2)}", part)
+    return None
+
+
+class _SvCourse:
+    """単品の動画講座 1 つ分の値 (SV_COURSES の 1 行)。"""
+    def __init__(self, code, env, label, short, name, key, page, price, months, sku, product_name, units, unit_of, unit_word,
+                 mail_contents, mail_howto, ask_word, portal_note, price_fixed=True):
+        self.code, self.env, self.label, self.short, self.name, self.key, self.page = code, env, label, short, name, key, page
+        self.price, self.months, self.sku, self.product_name, self.price_fixed = price, months, sku, product_name, price_fixed
+        self.units, self.unit_of, self.unit_word, self.total = frozenset(units), unit_of, unit_word, len(units)
+        self.mail_contents, self.mail_howto, self.ask_word, self.portal_note = mail_contents, mail_howto, ask_word, portal_note
+        self.tag = "juku-payment-" + {"ek2": "eikenp2kakomon", "nr": "nankanreading", "nw": "nankanwriting"}.get(code, code)
+        self.sales_from = os.getenv(f"{env}_SALES_FROM", "").strip()   # 例 "2026-12-24"。空 = 販売前 (決済画面を作らない)
+        if self.sales_from and not _EP1_DATE_RE.match(self.sales_from):
+            log.error(f"[sv] {env}_SALES_FROM の形が違います (YYYY-MM-DD): {self.sales_from!r} — 販売の入口は閉じたまま")
+
+
+_SV_NANKAN_PORTAL = ("第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、その回のテキストと授業ノートの PDF を開けます。"
+                     "先に「{first}」を自分で解いてから動画をご覧ください。")
+SV_COURSES = {c_.code: c_ for c_ in (
+    # 📘 英検準2級 過去問 (塾長 11-29: ステップアップ講座とは別売り・3回分セットだけ・支払いから 5 か月)
+    _SvCourse(code="ek2", env="EK2", label="英検準2級 過去問 解説動画", short="英検準2級 過去問", name="英検準2級 過去問 解説動画（3回分）",
+              key="ek2-kakomon", page="eiken-p2-kakomon", price=2980, months=5, sku="ek2-set3",
+              product_name="3回分セット（2025年度第3回・2026年度第1回・2026年度第2回の一次試験）",
+              units=[(r_, p_) for r_ in ("2025-3", "2026-1", "2026-2") for p_, _w in _SV_EK2_PARTS], unit_of=_sv_unit_ek2, unit_word="3回分の解説動画",
+              mail_contents="解説動画18本（1回分を通して見る動画3本と、大問ごとの動画15本）",
+              mail_howto="動画の画面に問題と選択肢を出すので、動画だけで学習できます。紙で解きたいときは、英検の公式サイトで公開されている過去問をお使いください。",
+              ask_word="", portal_note="回ごとに「1回分を通して」の動画と、大問ごとの動画が並びます。問題と選択肢は動画の画面に出ます。"),
+    # 📕 難関大 英語長文 (全15回)。★値段は塾長の返事待ち (12-21)。決まるまで price_fixed=False で入口は開かない
+    _SvCourse(code="nr", env="NR", label="難関大 論理で読む英語長文", short="難関大 英語長文", name="難関大 論理で読む英語長文（全15回）",
+              key="nr-ronri", page="nankan-reading", price=14800, months=12, sku="nr-std", price_fixed=False,
+              product_name="全15回（授業動画15本＋PDF 75点）", units=range(1, 16), unit_of=_sv_unit_lesson, unit_word="全15回",
+              mail_contents="全15回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
+              mail_howto="各回は、はじめに「本文と設問」を自分で解いてから動画をご覧ください。第1回から順に進めるのがおすすめです。",
+              ask_word="難関大 英語長文", portal_note=_SV_NANKAN_PORTAL.format(first="本文と設問")),
+    # ✍️ 難関大 英作文 (全15回)。★値段は塾長の返事待ち (12-21)
+    _SvCourse(code="nw", env="NW", label="難関大 英作文", short="難関大 英作文", name="難関大 英作文（全15回）",
+              key="nw-eisaku", page="nankan-writing", price=14800, months=12, sku="nw-std", price_fixed=False,
+              product_name="全15回（授業動画15本＋PDF 75点）", units=range(1, 16), unit_of=_sv_unit_lesson, unit_word="全15回",
+              mail_contents="全15回の授業動画と、テキスト・授業ノートの PDF（各回5点）",
+              mail_howto="各回は、はじめに「問題」を自分で書いてから動画をご覧ください。第1回から順に進めるのがおすすめです。",
+              ask_word="難関大 英作文", portal_note=_SV_NANKAN_PORTAL.format(first="問題")),
+)}
+_SV_BY_TAG = {c_.tag: c_ for c_ in SV_COURSES.values()}
+_SV_BY_KEY = {c_.key: c_ for c_ in SV_COURSES.values()}
+
+
+def _sv_course_or_404(code: str):
+    crs = SV_COURSES.get((code or "").strip())
+    if not crs:
+        raise HTTPException(status_code=404, detail="講座が見つかりません")
+    return crs
+
+
+def _sv_buyers_safe(crs) -> dict:
+    try:
+        return _sv_buyers(crs)
+    except Exception:
+        return {}
+
+
+def _sv_member_list(email: str) -> list:
+    """視聴ページ用: 期間中の単品の動画講座 [{key, name, note, view_until}]。"""
+    out = []
+    for crs in SV_COURSES.values():
+        until = _sv_access(crs, email)["until"]
+        if until:
+            out.append({"key": crs.key, "name": crs.name, "note": f"{crs.label}の動画は、{crs.portal_note}", "view_until": until})
+    return out
+
+
+def _sv_on_sale(crs, today: Optional[str] = None) -> bool:
+    """値段が決まっていて、受付の日付が来ているか (動画の本数は入口で別に見る)。"""
+    return crs.price_fixed and bool(crs.sales_from) and bool(_EP1_DATE_RE.match(crs.sales_from)) and (today or _winter_today()) >= crs.sales_from
+
+
+def _sv_back_url(crs) -> str:
+    return f"{SV_SITE_URL}/{crs.page}.html"
+
+
+def _sv_error_page(crs, message: str, status: int = 400, next_step: str = ""):
+    return _winter_error_page(message, status=status, label=crs.label, back_url=_sv_back_url(crs), next_step=next_step, same_tab=True)
+
+
+def _sv_access(crs, email: str, today: Optional[str] = None, strict: bool = False) -> dict:
+    """そのメールの視聴の権利 {until: 'YYYY-MM-DD' (一番遅い期限) | ''}。paid の行のうち view_until が今日以降のものだけを見る。"""
+    out = {"until": ""}
+    email = _course_norm_email(email)
+    if not email:
+        return out
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT view_until FROM sv_purchases WHERE course = ? AND email = ? AND status = 'paid'", (crs.code, email))
+        rows = c.fetchall()
+    except Exception as e:
+        log.warning(f"[sv] access lookup failed: {type(e).__name__}")
+        if strict:
+            raise   # 決済の入口: 読めないまま「購入なし」として画面を作らない
+        return out
+    finally:
+        conn.close()
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if vu and vu >= today and vu > out["until"]:
+            out["until"] = vu
+    return out
+
+
+def _sv_keys_for_email(crs, email: str, today: Optional[str] = None) -> list:
+    """視聴ページ用: 期間中なら [その講座のキー]、でなければ []。"""
+    return [crs.key] if _sv_access(crs, email, today)["until"] else []
+
+
+def _sv_buyers(crs, today: Optional[str] = None) -> dict:
+    """{email: {name, keys:set, until}} — 視聴期間中の paid の購入者 (お知らせの宛先)。"""
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT email, name, view_until FROM sv_purchases WHERE course = ? AND status = 'paid' ORDER BY id", (crs.code,))
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    out = {}
+    for r in rows:
+        vu = str(r["view_until"] or "")[:10]
+        if not vu or vu < today:
+            continue
+        ent = out.setdefault(r["email"], {"name": "", "keys": {crs.key}, "until": ""})
+        ent["name"] = ent["name"] or (r["name"] or "")
+        ent["until"] = max(ent["until"], vu)
+    return out
+
+
+def _sv_published_videos(crs, today: Optional[str] = None) -> list:
+    """その講座の、今日までに公開された動画 (公開日→登録順)。"""
+    today = today or _winter_today()
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM course_videos WHERE is_published = 1 AND course_key = ? ORDER BY publish_date, id", (crs.key,))
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    return [_course_video_row(r) for r in rows if not (r["publish_date"] and str(r["publish_date"])[:10] > today)]
+
+
+def _sv_ready_count(crs, videos: list) -> int:
+    """公開済みの動画のうち、講座の表の「そろっているべき動画」(crs.units) が何本分あるか。
+    行の数で数えると、撮り直しの二重登録で欠けた回があっても本数に届いてしまうため、題から読んだ印 (回の番号など) で数える。"""
+    got = set()
+    for v in videos or []:
+        u = crs.unit_of(str(v.get("title") or ""))
+        if u in crs.units:
+            got.add(u)
+    return len(got)
+
+
+def _sv_dup_page(crs, access: dict, fields: dict):
+    """視聴期間中の人がもう一度申し込んだときの確認画面。もう一度払うと期限が今日から crs.months か月に延びる。"""
+    from fastapi.responses import HTMLResponse
+    def _esc(s):
+        return (str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;"))
+    hidden = "".join(f'<input type="hidden" name="{_esc(k)}" value="{_esc(v)}">' for k, v in fields.items())
+    html = ("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">"
+            f"<meta name=\"robots\" content=\"noindex\"><title>すでにお支払い済みです | {_esc(crs.label)}</title></head>"
+            "<body style=\"font-family:system-ui,sans-serif;background:#F8F9FB;color:#1A1A1A;line-height:1.8;margin:0;\">"
+            f"<div style=\"background:#0B2545;color:#fff;text-align:center;padding:1.2rem;\">トリリオン英語塾　{_esc(crs.label)}</div>"
+            "<div style=\"max-width:600px;margin:1.5rem auto;padding:1.2rem;background:#fff;border:1px solid #E5E7EB;border-radius:6px;\">"
+            "<h1 style=\"font-size:1.1rem;color:#92400E;\">このメールアドレスで、すでにお支払い済みです</h1>"
+            f"<p>{_esc(crs.unit_word)}を <b>{_esc(_ep1_fmt_date(access.get('until') or ''))}まで</b>ご覧いただけます。視聴ページ（ご案内メールのリンク）からご覧ください。</p>"
+            f"<p>もう一度お支払いいただくと、視聴期限が<b>今日から{crs.months}か月</b>になります（残りの期間に足すのではありません。期限を延ばしたいとき以外はお支払いは不要です）。"
+            "この画面で進んでお支払いいただいた分は、二重決済としての返金の対象になりません。ごきょうだいの分は、別のメールアドレスでお申し込みください。</p>"
+            f"<form method=\"POST\" action=\"\" style=\"margin-top:1rem;\">{hidden}<input type=\"hidden\" name=\"confirm_dup\" value=\"1\">"
+            "<button type=\"submit\" style=\"padding:0.45rem 0.9rem;border:1px solid #9CA3AF;border-radius:4px;background:#fff;color:#4B5563;font:inherit;font-size:0.85rem;cursor:pointer;\">期限を延ばすために支払いへ進む</button></form>"
+            f"<p style=\"margin-top:1rem;\"><a href=\"{_esc(_sv_back_url(crs))}\">申込ページへ戻る</a></p>"
+            f"<p style=\"font-size:0.85rem;color:#6B7280;\">ご不明な点は 公式 LINE（{_esc(COURSE_LINE_URL)}）またはメール（{_esc(COURSE_CONTACT_EMAIL)}）までご連絡ください。</p>"
+            "</div></body></html>")
+    return HTMLResponse(content=html, status_code=200)
+
+
+@app.get("/api/sv/{code}/checkout")
+def sv_checkout_get(code: str):
+    """決済の入口を GET で開いた (送った中身が無い) ときの案内 (ep1 と同じ)。"""
+    crs = _sv_course_or_404(code)
+    return _sv_error_page(crs, "お支払いの画面を開けませんでした（お手続きの内容が届きませんでした）。", 400,
+                          next_step="お手数ですが、申込ページでもう一度ご入力のうえお進みください（同じ内容の申し込みが2回届いても問題ありません）。"
+                                    "アプリの中のブラウザ（Threads・Instagram など）でうまくいかない場合は、右上のメニューの「ブラウザで開く」か、Safari / Chrome でお試しください。")
+
+
+@app.get("/api/sv/{code}/status")
+def sv_status(code: str):
+    """申込ページ用: 受付中か (個人情報なし)。on_sale = 受付の日が来ていて、動画が全部公開済み。"""
+    crs = _sv_course_or_404(code)
+    try:
+        n = _sv_ready_count(crs, _sv_published_videos(crs))
+    except Exception:
+        n = 0
+    return {"ok": True, "on_sale": _sv_on_sale(crs) and bool(STRIPE_SECRET_KEY) and n >= crs.total and os.getenv(f"{crs.env}_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"),
+            "price": crs.price if crs.price_fixed else None,   # 未決の仮の値は外へ出さない
+            "view_months": crs.months}
+
+
+@app.post("/api/sv/{code}/checkout")
+def sv_checkout(code: str, request: Request, body: bytes = Depends(_raw_body_dep)):
+    """申込ページの「カードでお支払いへ進む」(フォーム送信) → Stripe Checkout へ 303。だめなときは日本語の HTML。"""
+    crs = _sv_course_or_404(code)
+    try:
+        form = urllib.parse.parse_qs((body or b"")[:8192].decode("utf-8", "replace"), keep_blank_values=True)
+    except Exception:
+        form = {}
+    def _f(name):
+        v = form.get(name) or [""]
+        return (v[0] or "").strip()
+    try:
+        _check_rate_limit_ip(request, bucket=f"sv_{crs.code}_checkout", limit=60, window=60)
+    except HTTPException:
+        return _sv_error_page(crs, "混み合っています。1 分ほど待ってから、申込ページの「カードでお支払いへ進む」をもう一度押してください。", 429)
+    if os.getenv(f"{crs.env}_CHECKOUT_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return _sv_error_page(crs, "ただいまお支払いの受付を止めています。公式 LINE またはメールでお問い合わせください。", 503)
+    if not _sv_on_sale(crs):
+        return _sv_error_page(crs, f"{crs.label}は、まだお申し込みの受付を始めていません。受付の開始は申込ページでお知らせします。", 403)
+    if not STRIPE_SECRET_KEY:
+        return _sv_error_page(crs, "お支払いの準備ができていません（設定の不足）。お手数ですが公式 LINE またはメールでご連絡ください。", 503)
+    email = _course_norm_email(_f("email"))
+    if not email or not _WINTER_EMAIL_RE.match(email):
+        return _sv_error_page(crs, "メールアドレスの形が正しくありません。申込ページに戻って入力し直してください。")
+    try:
+        _check_rate_limit_value(email, bucket=f"sv_{crs.code}_checkout", limit=10, window=600)
+    except HTTPException:
+        return _sv_error_page(crs, "短い時間に何度もお手続きがありました。10 分ほど待ってからもう一度お試しください。", 429)
+    sku = _f("course") or crs.sku
+    if sku != crs.sku:
+        return _sv_error_page(crs, "お申し込みの内容が読み取れませんでした。申込ページに戻って、もう一度お進みください。")
+    app_id = _f("app_id")
+    if not _WINTER_APP_ID_RE.match(app_id):
+        app_id = ""
+    try:
+        access = _sv_access(crs, email, strict=True)
+        n_videos = _sv_ready_count(crs, _sv_published_videos(crs))
+    except Exception:
+        return _sv_error_page(crs, "ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
+    if n_videos < crs.total:
+        # 「お支払い後すぐ全部見られる」と書いて売るので、全部が公開されるまでは売らない (登録漏れ・公開日の誤り)
+        return _sv_error_page(crs, "ただいま講座の準備中のため、お申し込みを受け付けていません。公式 LINE またはメールでお問い合わせください。", 503)
+    # 二重払いの歯止め: 期間中の人がもう一度申し込んだら一度確かめる (「このまま進む」で confirm_dup=1)
+    if _f("confirm_dup") != "1" and access["until"]:
+        return _sv_dup_page(crs, access, {"course": sku, "email": email, "app_id": app_id})
+    price = int(crs.price)
+    meta = {"system": crs.tag, "plan": sku, "total": str(price), "app_id": app_id, "page": crs.page}
+    import time as _t
+    params = {
+        "mode": "payment",
+        "line_items": [{"price_data": {"currency": "jpy", "unit_amount": price,
+                                       "product_data": {"name": f"{crs.label} {crs.product_name}"[:250]}}, "quantity": 1}],
+        "customer_email": email,
+        "locale": "ja",
+        "payment_method_types": ["card"],
+        "success_url": f"{SV_SITE_URL}/{crs.page}-thanks.html?session_id={{CHECKOUT_SESSION_ID}}",
+        "cancel_url": f"{SV_SITE_URL}/{crs.page}.html?canceled=1",
+        "expires_at": int(_t.time()) + 23 * 3600,
+        "metadata": meta,
+        "payment_intent_data": {"metadata": meta, "description": crs.label},
+    }
+    if app_id:
+        params["client_reference_id"] = f"{crs.code}-{app_id}"
+    try:
+        sess = get_stripe().checkout.Session.create(**params)
+        url = sess.get("url") if isinstance(sess, dict) else getattr(sess, "url", None)
+    except Exception as e:
+        log.error(f"[sv] checkout create failed: {type(e).__name__}: {str(e)[:200]}")
+        return _sv_error_page(crs, "お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    if not url:
+        return _sv_error_page(crs, "お支払いの画面を用意できませんでした。少し時間をおいて、もう一度お試しください。", 502)
+    log.info(f"[sv] checkout created {crs.code} total={price}")
+    return RedirectResponse(url=url, status_code=303)
+
+
+def _sv_owner_mail(crs, subject: str, body: str, event: str = "", info: Optional[dict] = None):
+    if event:
+        try:
+            _record_ai_critical_event(event, info or {})
+        except Exception:
+            pass
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, f"[{crs.short}] {subject}", body)
+    except Exception as e:
+        log.warning(f"[sv] owner mail failed: {type(e).__name__}")
+
+
+def _sv_webhook_record(session: dict) -> bool:
+    """本体 webhook から呼ぶ: 決済完了を sv_purchases に記録し、視聴ページのログインリンクを送る。
+    同じ Checkout が 2 回届いても session_id の一意制約で 1 行・1 通。False = 記録そのものに失敗 (呼び出し側が Stripe に再送させる)。"""
+    try:
+        meta = session.get("metadata") or {}
+        crs = _SV_BY_TAG[(meta.get("system") or "").strip()]
+        sid = (session.get("id") or "").strip()
+        cd = session.get("customer_details") or {}
+        email = _course_norm_email(cd.get("email") or session.get("customer_email") or "")
+        plan = (meta.get("plan") or "").strip()
+        if session.get("livemode") is False and os.getenv("SV_RECORD_TEST", "0").strip().lower() not in ("1", "true", "on", "yes"):
+            log.info("[sv] test-mode checkout ignored (SV_RECORD_TEST が無い)")
+            return True
+        if not sid or not email:
+            log.warning(f"[sv] webhook missing fields (sid={bool(sid)} email={bool(email)})")
+            return True
+        if plan != crs.sku:
+            _sv_owner_mail(crs, "★視聴を付けられない支払いがありました",
+                           f"{crs.short}の決済のコース ({plan[:40] or '空'}) がサーバの表にありません。視聴は付いていません。"
+                           f"視聴を付けるか返金するかを決めてください（Claude に頼めます）。\n\n購入者のメール: {email}\nStripe の決済: {sid}",
+                           "sv_unknown_plan", {"session_id": sid, "plan": plan[:40]})
+            return True
+        today = _winter_today()
+        until = _ep1_add_months(today, crs.months)
+        try:
+            prev = _sv_access(crs, email, strict=True)
+        except Exception as e:
+            log.error(f"[sv] access lookup before record FAILED: {type(e).__name__}")
+            return False   # DB が読めない → 記録もできないはず。webhook が 500 で再送させる
+        status = "refunded" if _winter_session_fully_refunded(session) else "paid"
+        name = (cd.get("name") or "").strip()[:100]
+        try:
+            amount = int(session.get("amount_total") or 0)
+        except Exception:
+            amount = 0
+        app_id = (meta.get("app_id") or "")[:40]
+        try:
+            conn = db()
+            try:
+                c = conn.cursor()
+                c.execute("INSERT INTO sv_purchases (course, session_id, email, name, plan, amount, status, app_id, livemode, paid_at, view_until, created_at) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (session_id) DO NOTHING RETURNING id",
+                          (crs.code, sid, email, name, plan, amount, status, app_id,
+                           0 if session.get("livemode") is False else 1, _utc_naive_iso(), until, _utc_naive_iso()))
+                row = c.fetchone()
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception as e:
+            log.error(f"[sv] purchase record FAILED: {type(e).__name__}: {str(e)[:200]}")
+            try:
+                _record_ai_critical_event("sv_purchase_record_failed", {"session_id": sid, "error": f"{type(e).__name__}"[:100]})
+            except Exception:
+                pass
+            return False
+        if not row:
+            log.info("[sv] purchase already recorded (duplicate webhook)")
+            return True
+        log.info(f"[sv] purchase recorded {crs.code} id={row['id']} amount={amount} status={status}")
+        if status != "paid":
+            return True
+        if prev["until"]:
+            # 2 つのタブで両方払った等 (決済画面を作るときの確認は、画面の有効期限のあいだの二重払いを止められない)
+            _sv_owner_mail(crs, "★二重払いの疑いがあります",
+                           f"{crs.short}の支払い（{amount:,}円・購入 #{row['id']}）の時点で、同じメールアドレスに期間中の購入（{prev['until']}まで）がありました。\n"
+                           "確認画面で「期限を延ばすために支払いへ進む」を選んだ買い直しなら問題ありません。そうでなければ購入一覧（GET /api/admin/sv/purchases）で確かめ、"
+                           "Stripe で返金してください（返金すると視聴の記録も自動で止まります）。\n\n"
+                           f"購入者のメール: {email}\nStripe の決済: {sid}", "sv_possible_double_pay", {"session_id": sid})
+        try:
+            member = _winter_ensure_member(email, name)
+        except Exception as e:
+            log.warning(f"[sv] ensure member failed: {type(e).__name__}")
+            member = None
+        if os.getenv("SV_WELCOME_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+            return True
+        if not member:
+            _sv_owner_mail(crs, "★視聴の案内メールが送れませんでした",
+                           f"支払いは記録しましたが、受講者の行を作れず案内メールを送れませんでした。\n購入者のメール: {email}\nStripe の決済: {sid}\n\n"
+                           "購入者に、視聴ページ https://trillion-ai-juku.com/course-videos.html でお支払いのメールアドレスを入れてログインリンクを取り直すよう伝えてください。",
+                           "sv_welcome_mail_failed", {"session_id": sid})
+            return True
+        ready = _sv_published_videos(crs)
+        n_ready = _sv_ready_count(crs, ready)
+        if n_ready < crs.total:
+            _sv_owner_mail(crs, "★動画がそろっていないのに支払いがありました",
+                           f"{crs.short}の支払いがありましたが、視聴ページに公開中の動画が {n_ready} 本分しかありません（全{crs.total}本・登録漏れ・公開日の誤り・題の書き方）。"
+                           f"CEO の 🎥 欄で確かめてください。\n\n購入者のメール: {email}\nStripe の決済: {sid}", "sv_sold_without_videos", {"session_id": sid})
+        lines = [f"{crs.label}のお申し込みとお支払い（{amount:,}円・税込）を確認しました。ありがとうございます。", "",
+                 (f"{crs.mail_contents}は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
+                  if n_ready >= crs.total else
+                  f"{crs.mail_contents}は、下のリンクから視聴ページを開くとご覧いただけます。いまは {n_ready} 本を公開中で、残りもそろいしだいメールでお知らせします（全{crs.total}本）。"),
+                 crs.mail_howto,
+                 f"視聴は {_ep1_fmt_date(until)} までです。"]
+        if crs.ask_word:
+            lines += ["", f"動画の内容のご質問は、視聴期間中、公式 LINE（{COURSE_LINE_URL}）で受け付けます。最初のメッセージで「{crs.ask_word}」と、"
+                      "お申し込みのメールアドレスを送ってください（2営業日以内に返信します。答案の添削は含みません）。"]
+        res = _course_send_login_link(member, intro="\n".join(lines),
+                                      subject=f"【トリリオン英語塾】{crs.label} お支払いの確認と視聴ページのご案内")
+        if res.get("sent") and ready:
+            _winter_mark_noticed(email, [v["id"] for v in ready])
+        log.info(f"[sv] welcome mail sent={res.get('sent')}")
+        if not res.get("sent"):
+            _sv_owner_mail(crs, "★視聴の案内メールが送れませんでした",
+                           f"支払いは記録しましたが、案内メールが送れませんでした（{str(res.get('error') or 'send failed')[:200]}）。\n"
+                           f"購入者のメール: {email}\nStripe の決済: {sid}\n\n"
+                           "購入者に、視聴ページ https://trillion-ai-juku.com/course-videos.html でお支払いのメールアドレスを入れてログインリンクを取り直すよう伝えてください。",
+                           "sv_welcome_mail_failed", {"session_id": sid})
+        return True
+    except Exception as e:
+        log.warning(f"[sv] after-record step failed: {type(e).__name__}: {str(e)[:200]}")
+        return True
+
+
+def _sv_sync_from_stripe(days: int = 3, dry_run: bool = True) -> dict:
+    """Stripe の支払い済み Checkout (直近 days 日・metadata.system が講座の表のタグ) のうち、sv_purchases に無いものを補う。
+    返金・異議申し立てのあるものは記録しない (ep1 と同じ)。"""
+    import time as _t
+    if not STRIPE_SECRET_KEY:
+        return {"skipped": "no stripe key"}
+    since = int(_t.time()) - max(1, min(int(days), 60)) * 86400
+    found, missing = 0, []
+    for s_ in get_stripe().checkout.Session.list(created={"gte": since}, limit=100).auto_paging_iter():
+        s_ = s_.to_dict() if hasattr(s_, "to_dict") else dict(s_)
+        crs = _SV_BY_TAG.get(((s_.get("metadata") or {}).get("system") or "").strip())
+        if not crs:
+            continue
+        if s_.get("payment_status") not in ("paid", "no_payment_required"):
+            continue
+        if ((s_.get("metadata") or {}).get("plan") or "") != crs.sku:
+            continue   # 表に無いコースは webhook のときに塾長へ 1 回知らせている (毎朝くり返さない)
+        found += 1
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id FROM sv_purchases WHERE session_id = ?", (s_.get("id") or "",))
+            exists = c.fetchone() is not None
+        finally:
+            conn.close()
+        if not exists:
+            missing.append(s_)
+    refunded_skip = [s_ for s_ in missing if _winter_session_refunded(s_)]
+    missing = [s_ for s_ in missing if s_ not in refunded_skip]
+    recorded = 0
+    if not dry_run:
+        for s_ in missing:
+            if _sv_webhook_record(s_):
+                recorded += 1
+        for s_ in refunded_skip:
+            log.warning(f"[sv] stripe sync: refunded/disputed checkout not recorded: {s_.get('id')}")
+    if missing:
+        log.warning(f"[sv] stripe sync: {len(missing)} paid checkout(s) were not recorded (dry_run={dry_run})")
+    return {"paid_sessions": found, "missing": len(missing), "recorded": recorded, "skipped_refunded": len(refunded_skip), "dry_run": dry_run}
+
+
+def _sv_on_refund(charge: dict) -> dict:
+    """本体 webhook の charge.refunded から呼ぶ: 全額返金 → その決済を refunded (視聴が止まる)。一部返金は塾長に知らせるだけ。
+    照会・DB の失敗は握りつぶさない (呼び出し側が 500 → Stripe が再送)。"""
+    crs = _SV_BY_TAG[((charge.get("metadata") or {}).get("system") or "").strip()]
+    pi = charge.get("payment_intent")
+    if isinstance(pi, dict):
+        pi = pi.get("id")
+    amount = int(charge.get("amount") or 0)
+    refunded_amt = int(charge.get("amount_refunded") or 0)
+    full = bool(charge.get("refunded")) or (amount > 0 and refunded_amt >= amount)
+    if not pi or refunded_amt <= 0:
+        return {"skipped": "no refund"}
+    sid = ""
+    lst = get_stripe().checkout.Session.list(payment_intent=pi, limit=1)
+    data = list(lst.get("data") if hasattr(lst, "get") else lst)
+    if data:
+        d0 = data[0].to_dict() if hasattr(data[0], "to_dict") else dict(data[0])
+        sid = d0.get("id") or ""
+    row = None
+    if sid:
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT id, email, plan, status, view_until FROM sv_purchases WHERE session_id = ?", (sid,))
+            row = c.fetchone()
+            if row and full and row["status"] == "paid":
+                c.execute("UPDATE sv_purchases SET status = 'refunded' WHERE id = ?", (row["id"],))
+                conn.commit()
+        finally:
+            conn.close()
+    if full and row:
+        msg = "全額返金を確認したので、この決済の視聴を止めました（同じメールで期間中の別の購入があれば、そちらは見られます）。"
+    elif full:
+        msg = "全額返金を確認しましたが、購入の記録が見つからず、視聴の停止はしていません（記録が無ければ視聴もできない状態です）。"
+    else:
+        msg = (f"一部返金（{refunded_amt:,}円 / {amount:,}円）を確認しました。視聴は止めていません。"
+               f"止めるときは POST /api/admin/sv/purchases/{row['id'] if row else '?'}/status に status=refunded（Claude に頼めます）。")
+    log.info(f"[sv] refund handled: full={full} purchase={row['id'] if row else None}")
+    try:
+        _course_send_email(COURSE_CONTACT_EMAIL, f"[{crs.short}] 返金を確認しました",
+                           f"{msg}\n\n購入者のメール: {row['email'] if row else '-'}\nStripe の決済: {sid or pi}")
+    except Exception:
+        pass
+    return {"full": full, "purchase_id": row["id"] if row else None, "updated": bool(full and row)}
+
+
+_SV_NOTIFY_LOCK = threading.Lock()
+
+
+def _sv_notify_due(crs, dry_run: bool = False) -> dict:
+    """今日までに公開された講座の動画のうち、期間中の購入者にまだ知らせていないものを 1 人 1 通にまとめて送る
+    (ep1 と同じ台帳 course_video_notices・「知らせない」の印は飛ばす)。全部そろえて売るので、ふだんは差し替え・追加のときだけ動く。"""
+    if not _SV_NOTIFY_LOCK.acquire(blocking=False):
+        return {"in_progress": True}
+    try:
+        buyers = _sv_buyers(crs)
+        videos = _sv_published_videos(crs) if buyers else []
+        if not videos:
+            return {"recipients": 0, "videos": 0, "sent": 0, "failed": 0, "dry_run": dry_run}
+        conn = db()
+        try:
+            c = conn.cursor()
+            c.execute("SELECT video_id, email FROM course_video_notices WHERE video_id IN (" + ",".join("?" * len(videos)) + ")",
+                      tuple(int(v["id"]) for v in videos))
+            done = {(int(r["video_id"]), r["email"]) for r in c.fetchall()}
+        finally:
+            conn.close()
+        noauto = {vid for vid, e in done if e == _WINTER_NOAUTO}
+        videos = [v for v in videos if int(v["id"]) not in noauto]
+        jobs = []
+        for email, b in buyers.items():
+            vids = [v for v in videos if (int(v["id"]), email) not in done]
+            if vids:
+                jobs.append(({"email": email, "name": b["name"], "until": b["until"]}, vids))
+        result = {"recipients": len(jobs), "videos": len({v["id"] for _, vs in jobs for v in vs}), "sent": 0, "failed": 0, "dry_run": dry_run}
+        if dry_run:
+            return result
+        per_video = {}
+        for m, vids in jobs:
+            try:
+                _mm = _course_member_by_email(m["email"]) or _winter_ensure_member(m["email"], m.get("name") or "")
+            except Exception:
+                _mm = None
+            greeting = f"{m['name']} 様" if m.get("name") else "受講者の皆さま"
+            if _mm and _mm.get("id"):
+                how = (f"■ 視聴はこちら（このリンクを開くとそのままログインできます・7 日間有効）\n" + _course_login_how(_mm["id"]) +
+                       f"（リンクの期限が切れたら {_course_portal_url()} でお支払い時のメールアドレスを入力すると、新しいリンクが届きます）\n")
+            else:
+                how = f"■ 視聴はこちら\n{_course_portal_url()}\n（お支払い時のメールアドレスを入力すると、ログイン用のリンクが届きます）\n"
+            body = (f"{greeting}\n\nトリリオン英語塾です。\n{crs.label}の動画を視聴ページに追加しました。\n\n■ 今回の動画\n"
+                    + "".join(f"・{v['title']}\n" for v in vids) + "\n" + how +
+                    f"視聴は {_ep1_fmt_date(m['until'])} までです。\n\n"
+                    f"ご不明な点は 公式 LINE（{COURSE_LINE_URL}）またはメール（{COURSE_CONTACT_EMAIL}）までご連絡ください。\n\n"
+                    f"トリリオン英語塾（Trillion English Academy）")
+            try:
+                res = _course_send_email(m["email"], f"【{crs.label}】動画を追加しました（{len(vids)}本）", body)
+            except Exception as e:
+                res = {"sent": False, "error": str(e)[:100]}
+            if res.get("sent"):
+                result["sent"] += 1
+                try:
+                    _winter_mark_noticed(m["email"], [v["id"] for v in vids])
+                except Exception as e:
+                    log.warning(f"[sv] notice record failed: {e}")
+                for v in vids:
+                    per_video[int(v["id"])] = per_video.get(int(v["id"]), 0) + 1
+            else:
+                result["failed"] += 1
+            try:
+                _email_rate_limit()
+            except Exception:
+                pass
+        if per_video:
+            conn = db()
+            try:
+                c = conn.cursor()
+                for vid, n in per_video.items():
+                    c.execute("UPDATE course_videos SET notified_at = ?, notified_count = COALESCE(notified_count, 0) + ? WHERE id = ?",
+                              (_utc_naive_iso(), n, vid))
+                conn.commit()
+            finally:
+                conn.close()
+        log.info(f"[sv] notify due recipients={result['recipients']} sent={result['sent']} failed={result['failed']}")
+        return result
+    finally:
+        _SV_NOTIFY_LOCK.release()
+
+
+async def _sv_notify_scheduler():
+    """📘 毎日 JST 8:22 に Stripe の取りこぼしを補ってから _sv_notify_due (どの講座も購入者がいなければ何も送らない)。"""
+    log.info(f"[Sv] notify scheduler started (JST {WINTER_NOTIFY_HOUR_JST}:22 daily)")
+    await asyncio.sleep(480)
+    while True:
+        try:
+            now_jst = datetime.now(JST)
+            target = now_jst.replace(hour=WINTER_NOTIFY_HOUR_JST, minute=22, second=0, microsecond=0)
+            if now_jst >= target:
+                # 販売を止めても (受付開始日 を空に戻しても)、期間中の購入者への取りこぼしの補いとお知らせは続ける
+                if STRIPE_SECRET_KEY:
+                    try:
+                        sres = await asyncio.to_thread(_sv_sync_from_stripe, 3, False)
+                        log.info(f"[Sv] stripe sync: {sres}")
+                    except Exception as _e:
+                        log.warning(f"[Sv] stripe sync failed: {type(_e).__name__}")
+                for crs in SV_COURSES.values():
+                    try:   # 1 講座の失敗で、ほかの講座のお知らせを止めない
+                        res = await asyncio.to_thread(_sv_notify_due, crs)
+                        log.info(f"[Sv] notify due {crs.code}: {res}")
+                    except Exception as _e:
+                        log.error(f"[Sv] notify due {crs.code} failed: {type(_e).__name__}")
+                target += timedelta(days=1)
+            await asyncio.sleep(max(60.0, (target - datetime.now(JST)).total_seconds()))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error(f"[Sv] scheduler loop error: {type(e).__name__}", exc_info=True)
+            await asyncio.sleep(3600)
+
+
+@app.post("/api/admin/sv/sync")
+def admin_sv_sync(request: Request, payload: Optional[WinterSyncIn] = None,
+                  authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長/Claude: Stripe の支払い済みの単品の動画講座 (全講座) で、記録が漏れているものを補う (既定は dry_run=true で数だけ)。"""
+    _check_rate_limit_ip(request, bucket="sv_admin", limit=20, window=60)
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    p = payload or WinterSyncIn()
+    try:
+        return {"ok": True, **_sv_sync_from_stripe(days=p.days or 7, dry_run=bool(p.dry_run is None or p.dry_run))}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Stripe の取得に失敗しました: {type(e).__name__}")
+
+
+@app.post("/api/admin/sv/{code}/notify-due")
+def admin_sv_notify_due(code: str, request: Request, payload: Optional[WinterNotifyDueIn] = None,
+                        authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長/Claude: その講座の動画のお知らせをいま送る (既定は dry_run=true で数だけ)。"""
+    _check_rate_limit_ip(request, bucket="sv_admin", limit=20, window=60)
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    crs = _sv_course_or_404(code)
+    if payload is None or payload.dry_run:
+        return {"ok": True, **_sv_notify_due(crs, dry_run=True)}
+    preview = _sv_notify_due(crs, dry_run=True)
+    threading.Thread(target=_sv_notify_due, args=(crs,), daemon=True, name=f"sv-{crs.code}-notify-due").start()
+    return {"ok": True, "background": True, **preview}
+
+
+@app.get("/api/admin/sv/purchases")
+def admin_sv_purchases(authorization: Optional[str] = Header(None), x_cron_secret: Optional[str] = Header(None)):
+    """塾長: 単品の動画講座の購入一覧 (全講座・期限・状態) と、講座ごとの受付・本数。"""
+    if not _admin_or_cron_authed(authorization, x_cron_secret):
+        raise HTTPException(status_code=401, detail="未認証")
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM sv_purchases ORDER BY id DESC")
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    today = _winter_today()
+    out, totals = [], {}
+    for r in rows:
+        crs = SV_COURSES.get(r["course"] or "")
+        vu = str(r["view_until"] or "")[:10]
+        if r["status"] == "paid":
+            totals[r["course"]] = totals.get(r["course"], 0) + int(r["amount"] or 0)
+        out.append({"id": r["id"], "course": r["course"], "course_name": crs.name if crs else (r["course"] or ""),
+                    "email": r["email"], "name": r["name"] or "", "plan": r["plan"] or "",
+                    "amount": int(r["amount"] or 0), "status": r["status"], "view_until": vu,
+                    "active": r["status"] == "paid" and bool(vu) and vu >= today,
+                    "app_id": r["app_id"] or "", "livemode": bool(r["livemode"]), "session_id": r["session_id"], "paid_at": r["paid_at"]})
+    courses = []
+    for crs in SV_COURSES.values():
+        try:
+            n_pub = _sv_ready_count(crs, _sv_published_videos(crs))
+        except Exception:
+            n_pub = None
+        courses.append({"code": crs.code, "key": crs.key, "name": crs.name, "price": crs.price, "price_fixed": crs.price_fixed, "view_months": crs.months,
+                        "sales_from": crs.sales_from, "on_sale": _sv_on_sale(crs), "published_videos": n_pub, "total_videos": crs.total,
+                        "paid_total": totals.get(crs.code, 0)})
+    return {"purchases": out, "courses": courses}
+
+
+@app.post("/api/admin/sv/purchases/{purchase_id}/status")
+def admin_sv_purchase_status(purchase_id: int, payload: Ep1PurchaseStatusIn, request: Request, authorization: Optional[str] = Header(None)):
+    """塾長: Stripe で返金したあとに視聴を止める (status=refunded)・期限を変える (view_until)。"""
+    _check_rate_limit_ip(request, bucket="sv_admin", limit=20, window=60)
+    _verify_admin_required(authorization)
+    st = (payload.status or "").strip()
+    vu = (payload.view_until or "").strip()
+    if not st and not vu:
+        raise HTTPException(status_code=400, detail="status か view_until を指定してください")
+    if st and st not in ("paid", "refunded"):
+        raise HTTPException(status_code=400, detail="status は paid か refunded です")
+    if vu:
+        try:
+            datetime.strptime(vu, "%Y-%m-%d")
+        except Exception:
+            raise HTTPException(status_code=400, detail="view_until は YYYY-MM-DD です")
+    conn = db()
+    try:
+        c = conn.cursor()
+        c.execute("SELECT * FROM sv_purchases WHERE id = ?", (int(purchase_id),))
+        row = c.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="購入記録が見つかりません")
+        new_st = st or row["status"]
+        new_vu = vu or str(row["view_until"] or "")[:10]
+        c.execute("UPDATE sv_purchases SET status = ?, view_until = ? WHERE id = ?", (new_st, new_vu, int(purchase_id)))
         conn.commit()
     finally:
         conn.close()
