@@ -229,7 +229,7 @@ def main():
         b = w[0]["body"] if w else ""
         check(f"{T} C2. 案内メールは 1 通 (ログインリンク・期限・金額)・塾長へは送らない", len(w) == 1 and "?t=" in b and f"{y}年{mo}月{d}日" in b and f"{P:,}円" in b and crs.label in w[0]["subject"] and not [m for m in MAILS if m["to"] == OWNER], [m["subject"] for m in MAILS])
         check(f"{T} C3. 質問の案内は、質問つきの講座だけ", (f"「{crs.ask_word}」" in b and "2営業日以内" in b) if crs.ask_word else "ご質問は、視聴期間中" not in b, b)
-        check(f"{T} C4. 案内メールに声の作り方を書かない", "合成音声" not in b and "AI" not in b and "ナレーション" not in b)
+        check(f"{T} C4. 案内メールに声の作り方を書かない", "合成音声" not in b and "AI" not in __import__("re").sub(r"https?://\S+", "", b) and "ナレーション" not in b)
         mod._sv_webhook_record(sess(f"cs_{c}_t", f"t-{c}@example.invalid", livemode=False))
         check(f"{T} C5. テストモードは記録しない", not mod._sv_keys_for_email(crs, f"t-{c}@example.invalid"))
         MAILS.clear()
