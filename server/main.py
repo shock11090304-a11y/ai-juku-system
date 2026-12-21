@@ -69406,9 +69406,11 @@ def sv_status(code: str):
         n = _sv_ready_count(crs, _sv_published_videos(crs))
     except Exception:
         n = 0
-    return {"ok": True, "on_sale": _sv_on_sale(crs) and bool(STRIPE_SECRET_KEY) and n >= crs.total and os.getenv(f"{crs.env}_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"),
-            "price": crs.price if crs.price_fixed else None,   # 未決の仮の値は外へ出さない
-            "view_months": crs.months}
+    # 申込ページは Netlify (別ドメイン) から読むので CORS を開ける (無いと受付停止がページに出ない・rs1 と同じ)
+    return JSONResponse({"ok": True, "on_sale": _sv_on_sale(crs) and bool(STRIPE_SECRET_KEY) and n >= crs.total and os.getenv(f"{crs.env}_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no"),
+                         "price": crs.price if crs.price_fixed else None,   # 未決の仮の値は外へ出さない
+                         "view_months": crs.months},
+                        headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
 
 
 @app.post("/api/sv/{code}/checkout")

@@ -213,6 +213,8 @@ def main():
         check(f"{T} B13. {crs.env}_CHECKOUT_ENABLED=0 で止まる", post({"email": buyer}).status_code == 503 and status()["on_sale"] is False)
         os.environ.pop(f"{crs.env}_CHECKOUT_ENABLED")
         rg = client.get(f"/api/sv/{c}/checkout")
+        rs = client.get(f"/api/sv/{c}/status", headers={"Origin": "https://graceful-eclair-56bdac.netlify.app"})
+        check(f"{T} B15. 申込ページ (別ドメイン) から受付の状況を読める", rs.headers.get("access-control-allow-origin") == "*" and rs.headers.get("cache-control") == "no-store", dict(rs.headers))
         check(f"{T} B14. GET は日本語の案内・戻り先はこの講座のページ", rg.status_code == 400 and f"{crs.page}.html" in rg.text)
 
         # ---- C ----
