@@ -65106,7 +65106,7 @@ def _kt_webhook_record(session: dict) -> bool:
             lines.append(f"すでに配信している動画（{len(ready)}本）は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
                          "まだの年度は、配信した日の朝にメールでお知らせします。")
         else:
-            lines.append("動画は配信日から視聴ページに並びます。配信日の朝にメールでお知らせします。")
+            lines.append("動画は配信した日から視聴ページに並びます。配信した日の朝にメールでお知らせします。")
         if _lb != KK_LABEL and any(_kt_family(k) == "kk" for k in keys):
             _kk_keys = [k for k in keys if _kt_family(k) == "kk"]
             if _kk_ready_count(_kk_keys, ready) < sum(len(KK_EPISODES.get(k, [])) for k in _kk_keys):   # 共通テストと一緒に買った人
