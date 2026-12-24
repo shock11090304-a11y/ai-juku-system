@@ -62725,6 +62725,7 @@ class CourseVideoCreateRequest(BaseModel):
 
 class CourseVideoUpdateRequest(BaseModel):
     title: Optional[str] = None
+    youtube_url: Optional[str] = None   # 登録済みの動画のリンクの差し替え (行・題名・公開日はそのまま。お知らせは送らない)
     note: Optional[str] = None
     publish_date: Optional[str] = None
     is_published: Optional[bool] = None
@@ -63065,14 +63066,36 @@ def admin_course_video_update(video_id: int, payload: CourseVideoUpdateRequest, 
         sets.append("is_published = ?"); params.append(1 if payload.is_published else 0)
     if payload.material_url is not None:
         sets.append("material_url = ?"); params.append(_course_material_url(payload.material_url))
+    new_yid = None
+    if payload.youtube_url is not None:
+        new_yid = _course_youtube_id(payload.youtube_url)
+        if not new_yid:
+            raise HTTPException(status_code=400, detail="YouTube の URL（または 11 文字の動画 ID）を入力してください")
+        sets.append("youtube_id = ?"); params.append(new_yid)
     if not sets:
         return {"ok": True}
     params.append(int(video_id))
     conn = db()
     try:
         c = conn.cursor()
+        old = None
+        if new_yid:
+            c.execute("SELECT course_key, youtube_id FROM course_videos WHERE id = ?", (int(video_id),))
+            old = c.fetchone()
+            if not old:
+                raise HTTPException(status_code=404, detail="動画が見つかりません")
+            c.execute("SELECT id, title FROM course_videos WHERE course_key = ? AND youtube_id = ? AND id <> ?",
+                      (old["course_key"], new_yid, int(video_id)))
+            dup = c.fetchone()
+            if dup:
+                raise HTTPException(status_code=409, detail=f"この動画はすでに同じ講座の「{dup['title']}」(番号 {dup['id']}) に登録されています")
         c.execute("UPDATE course_videos SET " + ", ".join(sets) + " WHERE id = ?", tuple(params))
+        if old and old["youtube_id"] and old["youtube_id"] != new_yid:
+            # ★差し替えた古い動画が再生リストに残っていても、次の取り込みで新着として戻さない (削除のときと同じ)
+            _course_import_skip_add(c, old["course_key"], old["youtube_id"])
         conn.commit()
+        if new_yid:
+            return {"ok": True, "youtube_id": new_yid, "replaced": bool(old["youtube_id"] != new_yid)}
         return {"ok": True}
     finally:
         conn.close()
