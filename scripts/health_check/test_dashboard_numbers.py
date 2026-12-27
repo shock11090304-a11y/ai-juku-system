@@ -163,6 +163,7 @@ def main():
     try:
         aligned = mod._compute_weekly_stats(B)
         rolling = mod._compute_weekly_stats(B, days=7, week_aligned=False)
+        _hour_at_compute = datetime.datetime.now(_jst).hour
     finally:
         mod._weekly_report_window = _orig_win
     # 🗓 2026-09-07 再点検: 月曜以降の手動再実行で窓が「今週月曜 0:00〜現在」の数時間になり全員 skip → 曜日で切替
@@ -182,7 +183,10 @@ def main():
     _exp = 1 if _td.weekday() == 6 else 2
     check(f"既定の窓は曜日で切替 (今日は {'日曜 → 今週 1 問' if _exp == 1 else '月〜土 → 先週 2 問'})", _ws.get("problems_done") == _exp, _ws)
     check("今週 (月曜 0:00〜) の演習は 1 問", aligned.get("problems_done") == 1, aligned)
-    check("rolling 7 日なら前週日曜 23:00 も入る (2 問)", rolling.get("problems_done") == 2, rolling)
+    # ⏰ 日曜 23 時台に走らせると「前週日曜 23:00」は 7 日より前になり、正しく 1 問になる
+    #   (2026-12-27 23:41 の push でここが落ち、Railway の反映が止まった)。期待値を実行時刻から決める。
+    _roll_exp = 1 if (_td.weekday() == 6 and _hour_at_compute == 23) else 2
+    check(f"rolling 7 日の問題数 (前週日曜 23:00 が 7 日以内なら 2 問・今は {_roll_exp} 問)", rolling.get("problems_done") == _roll_exp, rolling)
 
     print("6) 生徒向け比較の 30 日窓")
     blk = src[src.index("def student_comparison_overview"):][:6000]
