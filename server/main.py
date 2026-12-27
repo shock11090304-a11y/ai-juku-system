@@ -60671,6 +60671,10 @@ _ARCHIVE_CLASSES = [
     {"label": "アーカイブ 旧帝大・神戸大", "archive": True},
     {"label": "アーカイブ 人気国公立", "archive": True},
     {"label": "アーカイブ 日東駒専・産近甲龍", "archive": True},
+    # 🔬 2026-12-27 塾長指示: 理科の詳解動画 (物理・化学 各10本) を、塾長が選んだ生徒にだけ配る棚。
+    #   申込で選ぶクラスではないので register=False (juku-register.html には載せない)。付けるのは CEO の受講クラスの欄から。
+    {"label": "アーカイブ 物理", "archive": True, "register": False},
+    {"label": "アーカイブ 化学", "archive": True, "register": False},
 ]
 _ARCHIVE_CLASS_LABELS = set(c["label"] for c in _ARCHIVE_CLASSES)
 _TIMETABLE_LABELS = set(c["label"] for c in _TIMETABLE_CLASSES) | _ARCHIVE_CLASS_LABELS
@@ -74629,6 +74633,8 @@ _CLASS_HW_ROUTINE_MAP = {
     "アーカイブ 旧帝大・神戸大": {"kind": "hold"},
     "アーカイブ 人気国公立": {"kind": "hold"},
     "アーカイブ 日東駒専・産近甲龍": {"kind": "hold"},
+    "アーカイブ 物理": {"kind": "hold"},
+    "アーカイブ 化学": {"kind": "hold"},
 }
 _CLASS_HW_ORDER = {c_["label"]: i_ for i_, c_ in enumerate(_TIMETABLE_CLASSES)}
 if set(_CLASS_HW_ROUTINE_MAP) != _TIMETABLE_LABELS:

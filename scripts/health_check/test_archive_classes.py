@@ -42,6 +42,8 @@ NINKI = "アーカイブ 人気国公立"
 NTKS = "アーカイブ 日東駒専・産近甲龍"
 SOUKEI = "アーカイブ 早慶"     # 2026-12-19 追加
 GMARCH_A = "アーカイブ GMARCH"  # 2026-12-19 追加
+BUTSURI = "アーカイブ 物理"     # 2026-12-27 追加 (理科の詳解動画。塾長が選んだ生徒にだけ・登録フォームには出さない)
+KAGAKU = "アーカイブ 化学"      # 2026-12-27 追加 (同上)
 
 
 def check(label, cond, detail=""):
@@ -109,8 +111,8 @@ def main():
     adm = {"Authorization": "Bearer " + admin_token(mod)}
 
     print("[1] 照合の表")
-    arch = {SOUKEI, GMARCH_A, KKDR, KOKU, NINKI, NTKS}
-    check("_ARCHIVE_CLASS_LABELS = 6 クラス", mod._ARCHIVE_CLASS_LABELS == arch, sorted(mod._ARCHIVE_CLASS_LABELS))
+    arch = {SOUKEI, GMARCH_A, KKDR, KOKU, NINKI, NTKS, BUTSURI, KAGAKU}
+    check("_ARCHIVE_CLASS_LABELS = 8 クラス", mod._ARCHIVE_CLASS_LABELS == arch, sorted(mod._ARCHIVE_CLASS_LABELS))
     check("_TIMETABLE_LABELS に入っている", arch <= mod._TIMETABLE_LABELS)
     check("_TIMETABLE_CLASSES (曜日+時限のコマ) には入っていない = 出欠・時間割・毎朝の宿題・ブリーフが回さない",
           not (arch & {c_["label"] for c_ in mod._TIMETABLE_CLASSES}))
@@ -141,8 +143,8 @@ def main():
     r = client.get("/api/admin/class/timetable-classes", headers=adm)
     cls = r.json().get("classes", []) if r.status_code == 200 else []
     ar = [x for x in cls if x.get("archive")]
-    check("timetable-classes: 21 クラス・アーカイブ 6 つは archive=true・dow/time は None",
-          len(cls) == 21 and [x["label"] for x in ar] == [SOUKEI, GMARCH_A, KKDR, KOKU, NINKI, NTKS] and all(x["dow"] is None and x["time"] is None for x in ar), str(ar))
+    check("timetable-classes: 23 クラス・アーカイブ 8 つは archive=true・dow/time は None",
+          len(cls) == 23 and [x["label"] for x in ar] == [SOUKEI, GMARCH_A, KKDR, KOKU, NINKI, NTKS, BUTSURI, KAGAKU] and all(x["dow"] is None and x["time"] is None for x in ar), str(ar))
     sid_in = make_student(mod, "アーカイブ受講 A", "arch-a@example.org", [KOKU], start_month="2026-11")
     sid_out = make_student(mod, "アーカイブ非受講 B", "arch-b@example.org", ["水曜2限 GMARCH"])
     sid_all = make_student(mod, "アーカイブ受講 C", "arch-c@example.org", [KOKU])   # start_month NULL = 全部
@@ -192,6 +194,22 @@ def main():
           [f["title"] for f in fa.get("labeled_files", [])] == ["国公立 第1週 プリント"] and not fb.get("labeled_files"))
     r = client.post("/api/student/class/attendance", json={"session_id": sess, "status": "present"}, headers=tok[sid_in])
     check("アーカイブの授業への出欠申告 → 400", r.status_code == 400, r.text[:160])
+
+    print("\n[5b] 理科の棚 (物理・化学): 選んだ生徒にだけ・登録フォームには出さない")
+    r = client.post("/api/admin/class/student-classes", json={"student_id": sid_in, "class_labels": [KOKU, BUTSURI]}, headers=adm)
+    check("塾長が 物理 を付けられる", r.status_code == 200 and r.json().get("class_labels") == [KOKU, BUTSURI], r.text[:200])
+    for lb_, u_ in ((BUTSURI, "https://youtu.be/ArchPhy0001"), (KAGAKU, "https://youtu.be/ArchChe0001")):
+        s_ = client.post("/api/admin/class/sessions", json={"title": lb_, "subject": "アーカイブ"}, headers=adm).json().get("id")
+        client.post("/api/admin/class/recordings", json={"title": lb_ + " 第1回 解説動画", "video_url": u_, "session_id": s_, "lesson_date": "2026-12-27"}, headers=adm)
+        client.post("/api/admin/class/files", json={"title": lb_ + " 問題冊子", "filename": "q.pdf", "mime": "application/pdf",
+                                                    "data_b64": base64.b64encode(b"%PDF-1.4\n%test\n").decode(), "class_label": lb_}, headers=adm)
+    fa, fb, fc = feed(sid_in), feed(sid_out), feed(sid_all)
+    ttl = lambda d: json.dumps(d, ensure_ascii=False)
+    check("物理だけ付けた生徒: 物理の動画と PDF が見え、化学は出ない",
+          BUTSURI + " 第1回 解説動画" in recs(fa) and BUTSURI + " 問題冊子" in ttl(fa.get("labeled_files")) and KAGAKU not in ttl(fa), recs(fa))
+    check("付けていない生徒: 物理も化学も出ない", all(lb_ not in ttl(d) for d in (fb, fc) for lb_ in (BUTSURI, KAGAKU)))
+    reg_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "juku-register.html"), encoding="utf-8").read()
+    check("登録フォームに 物理・化学 の棚は無い", BUTSURI not in reg_src and KAGAKU not in reg_src)
 
     print("\n[6] 録画の自動割り当てはアーカイブ専用クラスの授業を見ない")
     import class_recording_assign as cra

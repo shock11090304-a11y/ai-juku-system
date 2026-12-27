@@ -50,7 +50,8 @@ LEGACY_SLOT = {}
 ARCHIVE_SESSION_TITLES = {unicodedata.normalize("NFKC", t) for t in (
     "アーカイブ 早慶", "アーカイブ GMARCH",
     "アーカイブ 関関同立", "アーカイブ 旧帝大・神戸大", "アーカイブ 人気国公立",
-    "アーカイブ 日東駒専・産近甲龍")}
+    "アーカイブ 日東駒専・産近甲龍",
+    "アーカイブ 物理", "アーカイブ 化学")}
 
 
 def is_archive_session(title):

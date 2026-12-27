@@ -292,8 +292,10 @@ def main():
 
     # ③ juku-register.html は label + dow (時刻は持たない)
     reg_labels, reg_courses, reg_archive = from_juku_register()
-    if reg_archive != archive_labels:
-        fail(f"juku-register.html: アーカイブ専用クラスが食い違う: server={archive_labels} / 登録フォーム={reg_archive} "
+    # register=False の棚 (塾長が選んだ生徒にだけ配る科目の動画) は登録フォームに**載せない**のが正しい
+    reg_want = [c["label"] for c in archive_canon if c.get("register") is not False]
+    if reg_archive != reg_want:
+        fail(f"juku-register.html: アーカイブ専用クラスが食い違う: server={reg_want} / 登録フォーム={reg_archive} "
              f"(サーバに無い label は黙って捨てられる)")
     else:
         print(f"  ✅ juku-register.html: アーカイブ専用 {len(reg_archive)} クラス 一致")
