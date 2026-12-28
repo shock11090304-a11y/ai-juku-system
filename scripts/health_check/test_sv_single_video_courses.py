@@ -39,7 +39,7 @@ def load_main():
         "DB_PATH": tmpdb, "DATABASE_URL": "", "STRIPE_SECRET_KEY": "sk_test_dummy_for_sv", "STRIPE_WEBHOOK_SECRET": "",
         "MONITORING_ENABLED": "0", "POST_DEPLOY_SMOKE_ENABLED": "0", "EXAM_QUESTIONS_ENABLED": "0",
         "RESEND_API_KEY": "re_dummy", "BASE_URL": "https://example.invalid", "WINTER_SITE_URL": "https://site.example.invalid",
-        "EK2_SALES_FROM": "", "NR_SALES_FROM": "", "NW_SALES_FROM": "", "GD_SALES_FROM": "",
+        "EK2_SALES_FROM": "", "NR_SALES_FROM": "", "NW_SALES_FROM": "", "GD_SALES_FROM": "", "NH_SALES_FROM": "", "MT_SALES_FROM": "", "NHMT_SALES_FROM": "",
     })
     spec = importlib.util.spec_from_file_location("aijuku_main_sv", MAIN_PY)
     mod = importlib.util.module_from_spec(spec)
@@ -124,7 +124,21 @@ def main():
     others = [mod.EP1_COURSE_KEY, mod.EP2_COURSE_KEY, mod.EG2_COURSE_KEY, mod.HM1_COURSE_KEY, mod.HM2_COURSE_KEY, mod.EJ_COURSE_KEY, mod.RS1_COURSE_KEY]
     othertags = [mod.EP1_SYSTEM_TAG, mod.EP2_SYSTEM_TAG, mod.EG2_SYSTEM_TAG, mod.HM1_SYSTEM_TAG, mod.HM2_SYSTEM_TAG, mod.EJ_SYSTEM_TAG, mod.RS1_SYSTEM_TAG,
                  mod.NM_SYSTEM_TAG, mod.KT_SYSTEM_TAG, mod.WINTER_SYSTEM_TAG, mod.COURSE_SYSTEM_TAG]
-    check("A1. 4 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw", "gd"] and all(k == v.code for k, v in CS.items()))
+    check("A1. 7 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw", "gd", "nh", "mt", "nhmt"] and all(k == v.code for k, v in CS.items()))
+    SET = CS["nhmt"]
+    nh_, mt_ = CS["nh"], CS["mt"]
+    check("A1b. 日本史 完全版・数学 例題解説・セットは塾長の決定どおり (29,800／19,800／44,800円・5か月・質問は公式LINE・PDF つき)",
+          [(x.price, x.months, x.price_fixed, bool(x.ask_word), x.needs_material) for x in (nh_, mt_, SET)] == [(29800, 5, True, True, True), (19800, 5, True, True, True), (44800, 5, True, True, True)])
+    check("A1c. 日本史は60回・数学は122本 (数学Ⅰ28・A14・Ⅱ65・B15)・セットは中身の合計", nh_.total == 60 and mt_.total == 122 and SET.total == 182
+          and [sum(mod._SV_MT_PARTS[k]) for k in ("I", "A", "II", "B")] == [28, 14, 65, 15])
+    um = mod._sv_unit_math
+    check("A1d. 数学の題の読み取り (ⅠA の章は数学Ⅰ・全角・小見出し・章やそのが無ければ数えない)",
+          um("数学Ⅱ 第13章 微分の応用 その1 例題1〜3（約16分）") == ("II", 13, 1) and um("数学ⅠA 第5章 2次関数 その2 例題8〜13") == ("I", 5, 2)
+          and um("【数学A】数学A 第01章 場合の数 その3 例題11〜13") == ("A", 1, 3) and um("数学B 第3章 統計的な推測 その5") == ("B", 3, 5)
+          and um("数学ⅠA 総合演習 第1回 大問1") is None and um("数学Ⅱ 第13章 微分の応用") is None and um("第13回 x") is None)
+    check("A1e. セットは中身の講座の動画で数える (片方だけでは足りない)・セットには動画を登録しない",
+          SET.parts == (nh_, mt_) and nh_.in_sets == (SET,) and mt_.in_sets == (SET,) and SET.key not in mod._SV_BY_KEY
+          and mod._sv_ready_count(SET, [{"title": f"第{n:02d}回 x", "material_url": "https://e.example/", "course_key": nh_.key} for n in range(1, 61)]) == 60)
     for attr in ("key", "tag", "page", "sku", "env", "label", "short"):
         vals = [getattr(x, attr) for x in CS.values()]
         check(f"A2. {attr} が講座どうしで重ならない", len(set(vals)) == len(vals), vals)
@@ -156,12 +170,17 @@ def main():
     finally:
         CS["ek2"].notify_lock.release()
 
+    MT_SUBJ = {"I": "数学Ⅰ", "A": "数学A", "II": "数学Ⅱ", "B": "数学B"}
     def titles(crs):
         if crs.code == "ek2":
             return [f"{r_} {b}" for r_ in ("2025年度第3回", "2026年度第1回", "2026年度第2回") for _, b in EK2_FILES]
+        if crs.code == "mt":
+            return [f"{MT_SUBJ[s_]} 第{c_}章 章の名前 その{k_} 例題1〜3" for s_, c_, k_ in sorted(crs.units, key=lambda u_: (list(MT_SUBJ).index(u_[0]), u_[1], u_[2]))]
         return [f"第{n}回 内容" for n in range(1, crs.total + 1)]
 
     for crs in CS.values():
+        if crs.parts:
+            continue   # セットは下の Y で見る (中身の講座の動画がそろってから)
         set_today("2027-01-20")
         c = crs.code
         T, P, M = c, crs.price, crs.months
@@ -181,7 +200,7 @@ def main():
         crs.price_fixed = False
         tl = titles(crs)
         for n, t in enumerate(tl[:-1]):
-            add(t, f"{c.upper():_<3}JJJJJJ{n:02d}", "2027-01-01", crs.key)
+            add(t, f"{c.upper():_<3}JJJJJ{n:03d}", "2027-01-01", crs.key)   # 11 字 (数学は 100 本をこえる)
         crs.price_fixed = True
         add(tl[0] + " 撮り直し", f"{c.upper():_<3}JJJJJJR1", "2027-01-01", crs.key)
         r = post({"email": buyer})
@@ -318,7 +337,42 @@ def main():
         crs.price_fixed = real_fixed
 
     # ---- X. 講座どうしの独立 ----
-    check("X1. ほかの講座は見えない", all((mod._sv_keys_for_email(a, f"buyer-{b_.code}@example.invalid") == [a.key]) == (a is b_) for a in CS.values() for b_ in CS.values()))
+    SOLO = [x for x in CS.values() if not x.parts]
+    check("X1. ほかの講座は見えない", all((mod._sv_keys_for_email(a, f"buyer-{b_.code}@example.invalid") == [a.key]) == (a is b_) for a in SOLO for b_ in SOLO))
+
+    # ---- Y. セット (日本史 完全版＋数学 例題解説) ----
+    set_today("2027-01-21")
+    print(f"--- {SET.name}")
+    def spost(fields):
+        return client.post("/api/sv/nhmt/checkout", content=urllib.parse.urlencode(fields), headers={"Content-Type": "application/x-www-form-urlencoded"}, follow_redirects=False)
+    check("Y1. 受付日が空なら 403", spost({"email": "set@example.invalid"}).status_code == 403)
+    SET.sales_from = "2027-01-01"
+    st_ = client.get("/api/sv/nhmt/status").json()
+    check("Y2. 中身の2講座の動画がそろっていれば on_sale=true・値段と期間", st_ == {"ok": True, "on_sale": True, "price": 44800, "view_months": 5}, st_)
+    fake.created.clear()
+    r = spost({"email": "set@example.invalid", "app_id": "SV-set001"})
+    kw = fake.created[-1] if fake.created else {}
+    check("Y3. 決済画面は 44,800円・1回払い・戻り先はセットのページ", r.status_code == 303 and kw["line_items"][0]["price_data"]["unit_amount"] == 44800 and kw["mode"] == "payment"
+          and kw["metadata"]["system"] == SET.tag and kw["metadata"]["plan"] == "nhmt-set" and kw["success_url"].startswith("https://site.example.invalid/math-nihonshi-set-thanks.html"), kw)
+    MAILS.clear()
+    ok = mod._sv_webhook_record({"id": "cs_set_1", "payment_status": "paid", "livemode": True, "amount_total": 44800, "customer_details": {"email": "set@example.invalid", "name": "セット 花子"},
+                                 "metadata": {"system": SET.tag, "plan": "nhmt-set", "app_id": "SV-set001"}})
+    until_s = am("2027-01-21", 5)
+    w = [m for m in MAILS if m["to"] == "set@example.invalid"]
+    check("Y4. 記録して案内メール 1 通 (金額・期限・すぐ見られる)", ok and len(w) == 1 and "44,800円" in w[0]["body"] and "すぐにご覧いただけます" in w[0]["body"], [m["subject"] for m in MAILS])
+    ms = mod._sv_member_list("set@example.invalid")
+    check("Y5. 視聴ページには中身の2講座が同じ期限で出る (セットの行は出ない)", [(x["key"], x["view_until"]) for x in ms] == [(nh_.key, until_s), (mt_.key, until_s)], ms)
+    check("Y6. 中身の講座の購入者として数える (お知らせの宛先・期間中の人数)", "set@example.invalid" in mod._sv_buyers(nh_) and "set@example.invalid" in mod._sv_buyers(mt_)
+          and mod._sv_notify_due(SET, dry_run=True).get("set") is True)
+    rd = client.post("/api/sv/nh/checkout", content=urllib.parse.urlencode({"email": "set@example.invalid"}), headers={"Content-Type": "application/x-www-form-urlencoded"}, follow_redirects=False)
+    check("Y7. セットを持っている人が日本史だけを申し込むと、確認の画面が出る", rd.status_code == 200 and "すでにお支払い済み" in rd.text, rd.status_code)
+    fake.checkout.Session.list = staticmethod(lambda **kw: {"data": [{"id": "cs_set_1"}]} if kw.get("payment_intent") == "pi_set" else {"data": []})
+    mod._sv_on_refund({"payment_intent": "pi_set", "amount": 44800, "amount_refunded": 44800, "refunded": True, "metadata": {"system": SET.tag}})
+    check("Y8. セットを全額返金すると、2講座とも見られなくなる", not mod._sv_member_list("set@example.invalid"))
+    cv = client.get("/api/admin/course/videos", headers=ADMIN).json()
+    check("Y9. CEO の動画登録の選択肢にセットを出さない", SET.key not in [x["key"] for x in cv["ep2_courses"]] and nh_.key in [x["key"] for x in cv["ep2_courses"]])
+    check("Y10. 月謝アプリの取込から除外・特商法の節", f"'{SET.tag}'" in app_js and 'id="tokusho-mathnihonshiset"' in legal and "44,800円" in legal.split('id="tokusho-mathnihonshiset"', 1)[1].split("</section>", 1)[0])
+    fake.checkout.Session.list = staticmethod(lambda **kw: {"data": []})
     both = CS["nr"]
     mod._sv_webhook_record({"id": "cs_both", "payment_status": "paid", "livemode": True, "amount_total": 1, "customer_details": {"email": "buyer-nw@example.invalid"}, "metadata": {"system": both.tag, "plan": both.sku}})
     check("X2. 2 講座を買った人には 2 つとも出る (二重払いの扱いにしない)", [x["key"] for x in mod._sv_member_list("buyer-nw@example.invalid")] == [CS["nr"].key, CS["nw"].key]

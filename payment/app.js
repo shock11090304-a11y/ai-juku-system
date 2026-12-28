@@ -5598,8 +5598,9 @@ function chargesToRows(charges) {
   const readingstep1 = charges.filter(c => ((c.metadata || {}).system === 'juku-payment-readingstep1'));
   if (readingstep1.length) console.info(`stripe import: 英語長文 第1段の決済 ${readingstep1.length} 件は除外 (月謝ではない)`);
   charges = charges.filter(c => !((c.metadata || {}).system === 'juku-payment-readingstep1'));
-  // 🎞 単品の動画講座 (英検準2級 過去問・難関大 英語長文・難関大 英作文・現代文読解) の買い切りも月謝ではない (2026-12-21・タグはサーバの SV_COURSES)
-  const SV_TAGS = ['juku-payment-eikenp2kakomon', 'juku-payment-nankanreading', 'juku-payment-nankanwriting', 'juku-payment-gendaibun'];
+  // 🎞 単品の動画講座 (英検準2級 過去問・難関大 英語長文・難関大 英作文・現代文読解・日本史・数学) の買い切りも月謝ではない (2026-12-21・タグはサーバの SV_COURSES)
+  const SV_TAGS = ['juku-payment-eikenp2kakomon', 'juku-payment-nankanreading', 'juku-payment-nankanwriting', 'juku-payment-gendaibun',
+    'juku-payment-nihonshikanzen', 'juku-payment-mathreidai', 'juku-payment-mathnihonshiset'];   // 日本史 完全版・数学 例題解説・2つのセット (2026-12-29)
   const svCharges = charges.filter(c => SV_TAGS.includes((c.metadata || {}).system));
   if (svCharges.length) console.info(`stripe import: 単品の動画講座の決済 ${svCharges.length} 件は除外 (月謝ではない)`);
   charges = charges.filter(c => !SV_TAGS.includes((c.metadata || {}).system));

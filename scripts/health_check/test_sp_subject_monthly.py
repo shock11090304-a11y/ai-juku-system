@@ -132,7 +132,11 @@ def main():
     check("A3. 社会は単独で売らない (1科目・2科目に社会なし)", all("sp-shakai" not in v["keys"] for k, v in P.items() if k.startswith(("sp1", "sp2"))))
     f = mod._sp_plan_from_form
     check("A4. 申込ページの選び方 → プラン", f("sp1", ["rika"]) == "sp1-rika" and f("sp2", ["rika", "math"]) == "sp2-math-rika"
-          and f("sp2", ["kokugo", "rika"]) == "sp2-kokugo-rika" and f("spall", []) == "spall" and f("sp3", ["math"]) == "sp3")
+          and f("sp2", ["kokugo", "rika"]) == "sp2-kokugo-rika" and f("sp3en", []) == "sp3en" and f("sp3", ["math"]) == "sp3")
+    check("A4b. 2026-12-29 から新しい申込に日本史 (社会) を付けない: 全科目パス・全科目＋英語は選べない・前の契約の行は残す",
+          f("spall", []) == "" and f("spallen", []) == "" and P["spall"].get("legacy") and P["spallen"].get("legacy")
+          and all("sp-shakai" not in v["keys"] for v in mod.SP_SALE_PLANS.values()) and "spall" not in mod.SP_SALE_PLANS
+          and set(["kaishaku", "bunpo", "kyotsu"]) <= set(P["sp3en"]["keys"]))
     check("A5. 数が合わない・社会を選ぶ・知らない値は空", f("sp1", ["math", "rika"]) == "" and f("sp2", ["math"]) == ""
           and f("sp1", ["shakai"]) == "" and f("spx", []) == "" and f("sp1", ["math", "math"]) == "sp1-math")
     check("A6. 科目は英語の月額講座と同じ表 (COURSE_KEYS) に入る", all(k in mod.COURSE_KEYS for k in mod.SP_SUBJECTS)
@@ -142,7 +146,8 @@ def main():
     r = form_post(client, {"email": "a@example.invalid", "plan": "sp1", "subj": "math"})
     check("B1. 販売開始前は 403 の日本語の HTML", r.status_code == 403 and "受け付けていません" in r.text)
     st = client.get("/api/sp/status").json()
-    check("B2. 状態 API: 受付前は on_sale=false・プラン 9 つ", st.get("ok") and st["on_sale"] is False and len(st["plans"]) == 9)
+    check("B2. 状態 API: 受付前は on_sale=false・選べるプラン 8 つ (全科目パス・全科目＋英語は出さない)", st.get("ok") and st["on_sale"] is False and len(st["plans"]) == 8
+          and not {"spall", "spallen"} & {x["id"] for x in st["plans"]})
     mod.SP_SALES_FROM = "2026-01-01"
     r = form_post(client, {"email": "a@example.invalid", "plan": "sp1", "subj": "math"})
     check("B3. 動画が無い科目があると 503 (すぐ見られると書いて売るため)", r.status_code == 503 and "準備中" in r.text)
@@ -183,8 +188,12 @@ def main():
 
     # ---- C. 見られる科目 ----
     sub = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_spallen_monthly"}}]}}
-    check("C1. lookup_key から科目 (全科目＋英語 = 7 講座)", mod._course_keys_from_subscription(sub)
+    check("C1. 前からの全科目＋英語の契約は、今までどおり 7 講座 (日本史＝社会も見られる)", mod._course_keys_from_subscription(sub)
           == sorted(["sp-math", "sp-kokugo", "sp-rika", "sp-shakai", "kaishaku", "bunpo", "kyotsu"]))
+    sub_a = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_spall_monthly"}}]}}
+    sub_n = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_sp3en_monthly"}}]}}
+    check("C1b. 前からの全科目パスは社会つきのまま・新しい3科目＋英語は社会なし", "sp-shakai" in mod._course_keys_from_subscription(sub_a)
+          and mod._course_keys_from_subscription(sub_n) == sorted(["sp-math", "sp-kokugo", "sp-rika", "kaishaku", "bunpo", "kyotsu"]))
     sub2 = {"metadata": {"system": "juku-payment-course", "combo": "sp-kokugo"}, "items": {"data": [{"price": {"lookup_key": ""}}]}}
     check("C2. lookup_key が無ければ metadata.combo", mod._course_keys_from_subscription(sub2) == ["sp-kokugo"])
     sub3 = {"metadata": {}, "items": {"data": [{"price": {"lookup_key": "subjpass_nope_monthly"}}]}}
@@ -225,8 +234,10 @@ def main():
     # ---- E. 二重の契約 ----
     r = form_post(client, {"email": "new@example.invalid", "plan": "sp1", "subj": "kokugo"})
     check("E1. 科目プラン契約中は 409 (変更は LINE で)", r.status_code == 409 and "ご契約中" in r.text and "LINE" in r.text)
-    r = form_post(client, {"email": "eng@example.invalid", "plan": "spallen"})
-    check("E2. 英語の講座を契約中に全科目＋英語は 409", r.status_code == 409 and "英語の月額講座" in r.text)
+    r = form_post(client, {"email": "eng@example.invalid", "plan": "sp3en"})
+    check("E2. 英語の講座を契約中に3科目＋英語は 409", r.status_code == 409 and "英語の月額講座" in r.text)
+    r = form_post(client, {"email": "old@example.invalid", "plan": "spall"})
+    check("E2b. 古い申込ページから全科目パスで来たら 400 (選び直しの案内・決済画面を作らない)", r.status_code == 400 and "受付を終えました" in r.text)
     n = len(fake.sessions)
     r = form_post(client, {"email": "eng@example.invalid", "plan": "sp1", "subj": "math"})
     check("E3. 英語の講座を契約中でも科目プランは買える", r.status_code == 303 and len(fake.sessions) == n + 1)
