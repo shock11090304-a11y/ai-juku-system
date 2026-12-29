@@ -164,6 +164,12 @@ def main():
     print(f"\n{BOLD}── オプション (options) ──{RESET}")
     compare("option", json_options, server_options, errors)
 
+    # 月謝アプリの「生徒情報を変更」のボタンの並び (hpList): 知らない id・重複を止める (ボタンが黙って消える/二重になるのを防ぐ)
+    known = {e.get("id") for e in json_courses + json_options}
+    hp_ids = [i.get("id") for g in json.loads(COURSES_JSON.read_text(encoding="utf-8")).get("hpList", []) for i in g.get("items", [])]
+    errors += [f"[hpList] '{i}' は courses / options に無い" for i in dict.fromkeys(hp_ids) if i not in known]
+    errors += [f"[hpList] '{i}' が重複しています" for i in dict.fromkeys(hp_ids) if hp_ids.count(i) > 1]
+
     print("\n" + "=" * 64)
     if errors:
         print(f"  🔴 {FAIL} {BOLD}{len(errors)} 件の不一致を検出しました{RESET}")

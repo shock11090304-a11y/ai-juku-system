@@ -773,6 +773,7 @@ function closeEditStudentModalSafe() {
 
 // コース単価リスト (name → price) を courses.json から取得 (キャッシュ)
 let COURSE_PRICE_LIST = null;
+let COURSE_HP_LIST = [];   // 塾HPの料金表と同じ並び・見せる名前 (courses.json の hpList)。無ければ従来どおり1列に並べる
 async function loadCoursePriceList() {
   if (COURSE_PRICE_LIST) return COURSE_PRICE_LIST;
   const list = [];
@@ -780,8 +781,9 @@ async function loadCoursePriceList() {
     const res = await fetch('courses.json?t=' + Date.now());
     if (res.ok) {
       const json = await res.json();
-      for (const c of (json.courses || [])) if (c && c.name) list.push({ name: c.name, price: Number(c.price) || 0, group: c.group || null, addPrice: c.addPrice != null ? Number(c.addPrice) : null });
-      for (const o of (json.options || [])) if (o && o.name) list.push({ name: o.name, price: Number(o.price) || 0 });
+      for (const c of (json.courses || [])) if (c && c.name) list.push({ id: c.id, name: c.name, price: Number(c.price) || 0, group: c.group || null, addPrice: c.addPrice != null ? Number(c.addPrice) : null });
+      for (const o of (json.options || [])) if (o && o.name) list.push({ id: o.id, name: o.name, price: Number(o.price) || 0 });
+      COURSE_HP_LIST = Array.isArray(json.hpList) ? json.hpList : [];
     }
   } catch (e) { console.warn('[coursePriceList] load failed:', e); }
   COURSE_PRICE_LIST = list;
@@ -840,20 +842,52 @@ async function openEditStudentModal(id) {
 }
 
 // コース単価カタログ + 名簿に存在する全コースをチップ表示 (クリックでトグル)
+// 2026-12-29: 塾HPの料金表と同じ順・同じ名前で並べる (courses.json の hpList)。data-course (= 名簿に保存する名前) は従来の正式名のまま。
+// HP に無いコース・旧料金・名簿にだけある名前は、消さずに一番下へ畳む (選ばれている生徒を開いたときは開いておく)。
+function courseChipHtml(name, price, item, addPrice, oldName) {
+  const shown = (item && item.name) || name;
+  const sub = [];   // 名簿の名前は、見せる名前とはっきり違うときだけ添える (中学応用 ← 月曜中３英文法 など)
+  if (item && item.sub) sub.push(item.sub);
+  if (addPrice != null) sub.push(`2クラス目から¥${addPrice.toLocaleString()}`);
+  const a = nfkcKey(shown), b = nfkcKey(name);
+  const same = a === b || b.endsWith(a) || a === b + 'コース' || a === b + '対策';
+  const roster = item && !same ? `<span class="chip-sub">上の欄での名前：${escapeHtml(name)}</span>` : '';
+  // 旧料金の設備費・動画で登録中の生徒に、今の料金を二重に足さないための注意 (syncEditChipActive が出し入れする)
+  const old = oldName ? `<span class="chip-sub chip-old" data-old="${escapeHtml(oldName)}" hidden>⚠ 旧料金で登録中（一番下）。両方は選ばない</span>` : '';
+  return `<button type="button" class="course-chip${item ? ' chip-hp' : ''}" data-course="${escapeHtml(name)}">`
+    + `<span class="chip-main">${escapeHtml(shown)}${price ? `<span style="opacity:.55;margin-left:5px;">¥${price.toLocaleString()}</span>` : ''}</span>`
+    + (sub.length ? `<span class="chip-sub">${escapeHtml(sub.join('｜'))}</span>` : '') + roster + old + '</button>';
+}
 async function renderEditCourseChips() {
   const wrap = document.getElementById('editStudentCourseChips');
   if (!wrap) return;
   const list = await loadCoursePriceList();
+  const byId = new Map(list.map(c => [c.id, c]));
   const seen = new Set();
-  const chips = [];
-  for (const c of list) { if (!seen.has(c.name)) { seen.add(c.name); chips.push({ name: c.name, price: c.price }); } }
+  let html = '';
+  for (const g of COURSE_HP_LIST) {
+    let chips = '';
+    for (const it of (g.items || [])) {
+      const c = byId.get(it.id);
+      if (!c || seen.has(c.name)) continue;
+      seen.add(c.name);
+      chips += courseChipHtml(c.name, c.price, it, c.addPrice, (byId.get(it.oldId) || {}).name);
+    }
+    if (chips) html += `<div class="chip-group-title">${escapeHtml(g.title || '')}</div>${g.note ? `<div class="chip-group-note">${escapeHtml(g.note)}</div>` : ''}<div class="chip-row">${chips}</div>`;
+  }
+  const rest = [];
+  for (const c of list) { if (!seen.has(c.name)) { seen.add(c.name); rest.push({ name: c.name, price: c.price }); } }
   // 名簿に存在する非カタログコースも候補に追加 (price 不明)
   for (const st of STATE.data.students) for (const cn of (st.courses || [])) {
-    if (cn && !seen.has(cn)) { seen.add(cn); chips.push({ name: cn, price: null }); }
+    if (cn && !seen.has(cn)) { seen.add(cn); rest.push({ name: cn, price: null }); }
   }
-  wrap.innerHTML = chips.map(c =>
-    `<button type="button" class="course-chip" data-course="${escapeHtml(c.name)}">${escapeHtml(c.name)}${c.price ? `<span style="opacity:.55;margin-left:5px;">¥${c.price.toLocaleString()}</span>` : ''}</button>`
-  ).join('');
+  const restChips = rest.map(c => courseChipHtml(c.name, c.price)).join('');
+  if (!html) html = `<div class="chip-row">${restChips}</div>`;   // hpList が読めないときは従来の並び
+  else if (rest.length) {
+    const cur = new Set(parseCoursesText(document.getElementById('editStudentCourses').value));
+    html += `<details class="chip-rest"${rest.some(c => cur.has(c.name)) ? ' open' : ''}><summary>HPの料金表にないコース（個別指導・浪人生・旧料金など ${rest.length}件）</summary><div class="chip-row">${restChips}</div></details>`;
+  }
+  wrap.innerHTML = html;
   wrap.onclick = async (e) => {
     const b = e.target.closest('.course-chip'); if (!b) return;
     const name = b.dataset.course;
@@ -881,6 +915,7 @@ function syncEditChipActive() {
   document.querySelectorAll('#editStudentCourseChips .course-chip').forEach(b => {
     b.classList.toggle('chip-active', cur.has(b.dataset.course));
   });
+  document.querySelectorAll('#editStudentCourseChips .chip-old').forEach(n => { n.hidden = !cur.has(n.dataset.old); });
 }
 
 // コース → 月謝 「合計で上書き」(courses.json の単価合計でゼロから計算し直す)。

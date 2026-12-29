@@ -344,6 +344,18 @@ body {
   transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .course-chip:hover { border-color: var(--primary-light); }
+/* 2026-12-29: 塾HPの料金表と同じ区分で並べる */
+.course-chip.chip-hp { flex-direction: column; align-items: flex-start; border-radius: 12px; padding: 0.35rem 0.7rem; text-align: left; line-height: 1.45; }
+.chip-sub { font-size: 0.68rem; opacity: 0.68; font-weight: 400; }
+.chip-active .chip-sub { opacity: 0.9; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-group-title { margin: 12px 0 6px; font-size: 0.8rem; font-weight: 700; }
+.chip-group-title:first-child { margin-top: 2px; }
+.chip-group-note { margin: -2px 0 6px; font-size: 0.7rem; color: var(--text-muted, #9ca3af); }
+.chip-rest { margin-top: 14px; }
+.chip-rest > summary { cursor: pointer; font-size: 0.8rem; font-weight: 700; padding: 12px 0; }
+.chip-old[hidden] { display: none; }
+.chip-rest[open] > summary { margin-bottom: 4px; }
 .course-chip.chip-active {
   background: rgba(99,102,241,0.85);
   border-color: var(--primary-light);

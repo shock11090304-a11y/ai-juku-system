@@ -36,5 +36,38 @@
     { "id": "ai-app-5000",   "name": "AI学習アプリ",     "price": 5000 },
     { "id": "sapuri-3000",   "name": "数学・理科・社会の動画（スタディサプリ）", "price": 3000 },
     { "id": "sapuri-3980",   "name": "全科目の動画（数学・国語・理科・社会）＋スタディサプリ", "price": 3980 }
+  ],
+  "_hpListComment": "月謝アプリの「生徒情報を変更」のボタンの並びと見せる名前 (2026-12-29)。塾HP academy.html の料金表と同じ順・同じ名前にする。料金は上の price を使う (ここには書かない)。名簿に保存するのは今までどおり name。ここに無い id は「HPの料金表にないコース」に自動でまとまる。",
+  "hpList": [
+    { "title": "通常コース", "items": [
+      { "id": "chu3-monday",  "name": "中学応用",       "sub": "受験生・中3｜月曜 1限" },
+      { "id": "chu1",         "name": "中学基礎",       "sub": "中1・中2｜火曜 1限" },
+      { "id": "chu2",         "name": "中学2年英語",     "sub": "中2｜水曜 1限" },
+      { "id": "kou2-grammar", "name": "高2英文法",      "sub": "高2｜金曜 1限" },
+      { "id": "grammar-1",    "name": "英文法 Lv.1",    "sub": "高1・高2（標準）｜月曜 2限" },
+      { "id": "grammar-2",    "name": "英文法 Lv.2",    "sub": "高3（難関）｜火曜 2限" },
+      { "id": "long-1",       "name": "長文読解 Lv.1",   "sub": "高1・高2（標準）｜月曜 3限" },
+      { "id": "long-2",       "name": "長文読解 Lv.2",   "sub": "高3（難関）｜火曜 3限" },
+      { "id": "kokugo",       "name": "高校国語",       "sub": "高校生｜日曜 21:15〜" }
+    ] },
+    { "title": "特別コース", "items": [
+      { "id": "gmarch",       "name": "GMARCHコース",   "sub": "集団授業｜水曜 2限" },
+      { "id": "soukei",       "name": "早慶クラス",      "sub": "集団授業｜毎週木曜に配信" },
+      { "id": "archive-soukei", "name": "対策クラス【早慶】",               "sub": "動画 毎週2本" },
+      { "id": "archive-gmarch", "name": "対策クラス【GMARCH】",             "sub": "動画 毎週2本" },
+      { "id": "archive-kankan", "name": "対策クラス【関関同立】",           "sub": "動画 毎週2本" },
+      { "id": "archive-kyutei", "name": "対策クラス【旧帝大・神戸大】",     "sub": "動画 毎週2本" },
+      { "id": "archive-ninki",  "name": "対策クラス【人気国公立】",         "sub": "動画 毎週2本" },
+      { "id": "archive-chuken", "name": "対策クラス【日東駒専・産近甲龍】", "sub": "動画 毎週2本" },
+      { "id": "eiken-jun1",   "name": "英検準1級対策",   "sub": "中高合同｜木曜 1限" },
+      { "id": "eiken-2",      "name": "英検2級対策",     "sub": "中高合同｜金曜 2限" },
+      { "id": "kanri",        "name": "学習管理コース",   "sub": "高校生｜授業2科目＋学習管理" },
+      { "id": "kokuritsu",    "name": "国公立難関大学コース", "sub": "東大・京大・旧帝大志望｜水・金・日｜AI学習アプリ・全科目の動画込み" }
+    ] },
+    { "title": "設備費・オプション", "note": "国公立難関大学コースは、AI学習アプリと全科目の動画が受講料に含まれます（別に選ばない）", "items": [
+      { "id": "facility-1350", "name": "設備費", "oldId": "facility-1500" },
+      { "id": "ai-app-5000",   "name": "AI学習アプリ" },
+      { "id": "sapuri-3980",   "name": "全科目の動画＋スタディサプリ", "oldId": "sapuri-3000" }
+    ] }
   ]
 }
