@@ -71595,7 +71595,7 @@ SP_PLANS = {
 # ▼ 新しいプラン: 数学・国語・物理・化学・生物の 5 科目から 1〜3 科目 (社会＝日本史は入れない・買い切り nh だけ)。プランの id は科目の並びで決まる
 SP_SUBJ_FORM = {"math": "sp-math", "kokugo": "sp-kokugo", "butsuri": "sp-butsuri", "kagaku": "sp-kagaku", "seibutsu": "sp-seibutsu"}   # 申込ページで選べる科目
 _SP_KIND = {"sp1": (1, 1500, "1科目パス", []), "sp2": (2, 2500, "2科目セット", []), "sp3": (3, 3300, "3科目セット", []),
-            "sp3en": (3, 5300, "3科目＋英語", _SP_ENGLISH)}   # 種類 → (選ぶ科目の数, 月額, 名前, 足す講座)。★sp3en の 5,300 円は案
+            "sp3en": (3, 5980, "3科目＋英語", _SP_ENGLISH)}   # 種類 → (選ぶ科目の数, 月額, 名前, 足す講座)。sp3en の 5,980 円は塾長の決定 (2026-12-29)
 for _kind, (_n, _price, _nm, _add) in _SP_KIND.items():
     for _cb in itertools.combinations(SP_SUBJ_FORM, _n):
         _names = "・".join(SP_SUBJECTS[SP_SUBJ_FORM[x]].split("（")[0] for x in _cb)

@@ -142,8 +142,8 @@ def main():
           len(sale) == 35 and f("sp1", ["butsuri"]) == "sp1-butsuri" and f("sp2", ["kagaku", "math"]) == "sp2-math-kagaku" and f("sp3", ["kagaku", "butsuri", "math"]) == "sp3-math-butsuri-kagaku"
           and f("sp3en", ["kagaku", "butsuri", "math"]) == "sp3en-math-butsuri-kagaku" and not {"spall", "spallen", "sp1-rika", "sp3"} & set(sale)
           and [f("spall", []), f("sp3", []), f("sp1", ["rika"]), f("sp3", ["math", "kokugo", "rika"]), f("sp2", ["math"]), f("sp1", ["shakai"])] == [""] * 6)
-    check("A8. 切り替え後の新しいプランに日本史 (社会) も理科まとめても入らない・値段は 1,500／2,500／3,300／5,300円",
-          all("sp-shakai" not in v["keys"] and "sp-rika" not in v["keys"] for v in sale.values()) and {k.split("-")[0]: v["price"] for k, v in sale.items()} == {"sp1": 1500, "sp2": 2500, "sp3": 3300, "sp3en": 5300}
+    check("A8. 切り替え後の新しいプランに日本史 (社会) も理科まとめても入らない・値段は 1,500／2,500／3,300／5,980円",
+          all("sp-shakai" not in v["keys"] and "sp-rika" not in v["keys"] for v in sale.values()) and {k.split("-")[0]: v["price"] for k, v in sale.items()} == {"sp1": 1500, "sp2": 2500, "sp3": 3300, "sp3en": 5980}
           and all(len(f"subjpass_{k}_monthly") <= 200 and len(v["name"]) <= 100 for k, v in sale.items()))
     mod.SP_SPLIT_FROM = "2099-01-01"
     check("A9. 切り替える日の前は前のプラン・前の契約の行は残す", set(mod._sp_sale_plans()) == set(mod._SP_OLD_SALE) and all(P[k].get("legacy") for k in ("sp1-rika", "sp3", "spall", "spallen")))
