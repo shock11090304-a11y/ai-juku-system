@@ -124,7 +124,7 @@ def main():
     others = [mod.EP1_COURSE_KEY, mod.EP2_COURSE_KEY, mod.EG2_COURSE_KEY, mod.HM1_COURSE_KEY, mod.HM2_COURSE_KEY, mod.EJ_COURSE_KEY, mod.RS1_COURSE_KEY]
     othertags = [mod.EP1_SYSTEM_TAG, mod.EP2_SYSTEM_TAG, mod.EG2_SYSTEM_TAG, mod.HM1_SYSTEM_TAG, mod.HM2_SYSTEM_TAG, mod.EJ_SYSTEM_TAG, mod.RS1_SYSTEM_TAG,
                  mod.NM_SYSTEM_TAG, mod.KT_SYSTEM_TAG, mod.WINTER_SYSTEM_TAG, mod.COURSE_SYSTEM_TAG]
-    check("A1. 7 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw", "gd", "nh", "mt", "nhmt"] and all(k == v.code for k, v in CS.items()))
+    check("A1. 10 講座・code が表の鍵と同じ", list(CS) == ["ek2", "nr", "nw", "gd", "nh", "mt", "nhmt", "ph", "ch", "phch"] and all(k == v.code for k, v in CS.items()))
     SET = CS["nhmt"]
     nh_, mt_ = CS["nh"], CS["mt"]
     check("A1b. 日本史 完全版・数学 例題解説・セットは塾長の決定どおり (29,800／19,800／44,800円・5か月・質問は公式LINE・PDF つき)",
@@ -139,6 +139,14 @@ def main():
     check("A1e. セットは中身の講座の動画で数える (片方だけでは足りない)・セットには動画を登録しない",
           SET.parts == (nh_, mt_) and nh_.in_sets == (SET,) and mt_.in_sets == (SET,) and SET.key not in mod._SV_BY_KEY
           and mod._sv_ready_count(SET, [{"title": f"第{n:02d}回 x", "material_url": "https://e.example/", "course_key": nh_.key} for n in range(1, 61)]) == 60)
+    ph_, ch_, SCI = CS["ph"], CS["ch"], CS["phch"]
+    check("A1f. 物理・化学・セットは塾長の決定どおり (12,800／17,800／27,800円・5か月・質問は公式LINE・PDF つき)・40本と101本",
+          [(x.price, x.months, bool(x.ask_word), x.needs_material, x.total) for x in (ph_, ch_, SCI)] == [(12800, 5, True, True, 40), (17800, 5, True, True, 101), (27800, 5, True, True, 141)]
+          and SCI.parts == (ph_, ch_))
+    check("A1g. 物理・化学の題の読み取り (見出しが無い・別の科目・範囲の外は数えない)",
+          ph_.unit_of("【物理 講義】第01講 速度と加速度") == ("講義", 1) and ph_.unit_of("【物理　詳解】第10回 電磁誘導と交流") == ("詳解", 10) and ph_.unit_of("【理論化学】第1講 x") is None
+          and ch_.unit_of("【化学基礎】第28講 x") == ("化学基礎", 28) and ch_.unit_of("【有機化学】第1講 x") == ("有機", 1) and ch_.unit_of("第1講 x") is None
+          and mod._sv_ready_count(ph_, [{"title": f"【物理 講義】第{n}講 x", "material_url": "https://e.example/"} for n in range(1, 40)]) == 30)
     for attr in ("key", "tag", "page", "sku", "env", "label", "short"):
         vals = [getattr(x, attr) for x in CS.values()]
         check(f"A2. {attr} が講座どうしで重ならない", len(set(vals)) == len(vals), vals)
@@ -176,6 +184,8 @@ def main():
             return [f"{r_} {b}" for r_ in ("2025年度第3回", "2026年度第1回", "2026年度第2回") for _, b in EK2_FILES]
         if crs.code == "mt":
             return [f"{MT_SUBJ[s_]} 第{c_}章 章の名前 その{k_} 例題1〜3" for s_, c_, k_ in sorted(crs.units, key=lambda u_: (list(MT_SUBJ).index(u_[0]), u_[1], u_[2]))]
+        if crs.code in ("ph", "ch"):
+            return [f"【{h_}】第{n}講 内容" for h_, _k, t_ in (mod._SV_PH_PARTS if crs.code == "ph" else mod._SV_CH_PARTS) for n in range(1, t_ + 1)]
         return [f"第{n}回 内容" for n in range(1, crs.total + 1)]
 
     for crs in CS.values():
@@ -372,6 +382,14 @@ def main():
     cv = client.get("/api/admin/course/videos", headers=ADMIN).json()
     check("Y9. CEO の動画登録の選択肢にセットを出さない", SET.key not in [x["key"] for x in cv["ep2_courses"]] and nh_.key in [x["key"] for x in cv["ep2_courses"]])
     check("Y10. 月謝アプリの取込から除外・特商法の節", f"'{SET.tag}'" in app_js and 'id="tokusho-mathnihonshiset"' in legal and "44,800円" in legal.split('id="tokusho-mathnihonshiset"', 1)[1].split("</section>", 1)[0])
+    # ---- Z. 物理＋化学 のセット ----
+    SCI.sales_from = "2027-01-01"
+    MAILS.clear()
+    mod._sv_webhook_record({"id": "cs_sci_1", "payment_status": "paid", "livemode": True, "amount_total": 27800, "customer_details": {"email": "sci@example.invalid", "name": ""},
+                            "metadata": {"system": SCI.tag, "plan": "phch-set"}})
+    check("Z1. 物理＋化学のセットで2講座だけが見られる・金額は 27,800円", [x["key"] for x in mod._sv_member_list("sci@example.invalid")] == [ph_.key, ch_.key]
+          and any("27,800円" in m["body"] for m in MAILS if m["to"] == "sci@example.invalid") and client.get("/api/sv/phch/status").json() == {"ok": True, "on_sale": True, "price": 27800, "view_months": 5})
+    check("Z2. 特商法の節・視聴ページで見出しごとにまとめる", "27,800円" in legal.split('id="tokusho-physchemset"', 1)[1].split("</section>", 1)[0] and "/^(ph|ch)-/.test(k)" in cvh)
     fake.checkout.Session.list = staticmethod(lambda **kw: {"data": []})
     both = CS["nr"]
     mod._sv_webhook_record({"id": "cs_both", "payment_status": "paid", "livemode": True, "amount_total": 1, "customer_details": {"email": "buyer-nw@example.invalid"}, "metadata": {"system": both.tag, "plan": both.sku}})

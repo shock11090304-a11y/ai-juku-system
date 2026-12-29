@@ -21,6 +21,7 @@ from datetime import datetime, date, timezone, timedelta, time as dt_time
 import os
 import json
 import re
+import itertools
 import unicodedata  # 全角→半角 (NFKC) 正規化。module-global 固定 = 関数内 import 漏れによる NameError 再発防止
 import secrets
 import sqlite3
@@ -62106,6 +62107,13 @@ def _course_member_wants_notice(member: dict, course_key: str) -> bool:
             and not member.get("notify_off"))
 
 
+def _course_member_wants_video(member: dict, course_key: str, title: str) -> bool:
+    """この動画のお知らせを送る相手か。🔬 理科の動画は、物理・化学・生物に分けたプランの人にもその科目の分だけ送る。"""
+    ending = member.get("ending") or {}
+    vk = _sp_view_key(course_key, title, {k for k in member["courses"] if k not in ending})
+    return bool(vk) and _course_member_wants_notice(member, vk)
+
+
 def _course_upsert_member(email: str, courses: list, customer_id: str = "", name: str = "", ending: Optional[dict] = None) -> dict:
     """course_members を作成/更新して member dict を返す。courses が空なら status='canceled'。
     ending (講座→終了予定) は Stripe で確かめたときだけ渡す。None なら今の値を据え置く。"""
@@ -62323,9 +62331,11 @@ def _course_notify_targets(video_id: int, course_key: str, resend_all: bool = Fa
         if not resend_all:
             c.execute("SELECT email FROM course_video_notices WHERE video_id = ?", (int(video_id),))
             done = {r["email"] for r in c.fetchall()}
+        c.execute("SELECT title FROM course_videos WHERE id = ?", (int(video_id),))
+        _tr = c.fetchone()
     finally:
         conn.close()
-    return [m for m in members if _course_member_wants_notice(m, course_key) and m["email"] not in done]
+    return [m for m in members if _course_member_wants_video(m, course_key, (_tr["title"] if _tr else "") or "") and m["email"] not in done]
 
 
 def _course_notice_mail(member: dict, course_key: str, videos: list) -> tuple:
@@ -62855,12 +62865,13 @@ def course_me(authorization: Optional[str] = Header(None)):
     allowed = set(_course_member_all_keys(member))
     videos = []
     for r in rows:
-        if r["course_key"] not in allowed:
+        vk = _sp_view_key(r["course_key"], r["title"], allowed)   # 🔬 理科の動画は、物理・化学・生物に分けたプランの人にはその科目の分だけ
+        if not vk:
             continue
         if r["publish_date"] and str(r["publish_date"])[:10] > today:
             continue
         v = _course_video_row(r)
-        videos.append({"id": v["id"], "course_key": v["course_key"], "course_name": v["course_name"], "title": v["title"],
+        videos.append({"id": v["id"], "course_key": vk, "course_name": _course_key_name(vk), "title": v["title"],
                        "youtube_id": v["youtube_id"], "note": v["note"], "publish_date": str(v["publish_date"])[:10],
                        "material_url": v["material_url"]})
     return {"email": member["email"], "name": member["name"],
@@ -62919,6 +62930,8 @@ def admin_course_video_create(payload: CourseVideoCreateRequest, request: Reques
     key = (payload.course_key or "").strip()
     if key not in COURSE_KEYS and not _winter_is_video_key(key) and key not in KT_COURSES and key not in (EP2_COURSE_KEY, EP1_COURSE_KEY, EG2_COURSE_KEY, HM1_COURSE_KEY, HM2_COURSE_KEY, EJ_COURSE_KEY, RS1_COURSE_KEY, *_SV_BY_KEY) and not _nm_is_key(key):
         raise HTTPException(status_code=400, detail="講座の指定が不正です")
+    if key in SP_SLICES:
+        raise HTTPException(status_code=400, detail="物理・化学・生物の動画は「理科」に、題の頭に【物理 講義】のような見出しを付けて登録してください（理科まとめての契約の方にも見えるようにするため）")
     title = _sanitize_text(payload.title, 200)
     if not title:
         raise HTTPException(status_code=400, detail="タイトルは必須です")
@@ -63943,7 +63956,9 @@ def _course_member_with_access(member: Optional[dict]) -> Optional[dict]:
 
 
 def _course_member_all_keys(member: dict) -> list:
-    return list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("rs1") or []) + [x["key"] for x in (member.get("sv") or [])] + list(member.get("nm") or []) + list(member.get("spg") or [])
+    keys = list(member.get("courses") or []) + list(member.get("winter") or []) + list(member.get("kt") or []) + list(member.get("ep2") or []) + list(member.get("ep1") or []) + list(member.get("eg2") or []) + list(member.get("hm1") or []) + list(member.get("hm2") or []) + list(member.get("ej") or []) + list(member.get("rs1") or []) + [x["key"] for x in (member.get("sv") or [])] + list(member.get("nm") or []) + list(member.get("spg") or [])
+    # 🔬 理科まとめてを持つ人 (前からの契約・通塾生の付与) には、物理・化学・生物の欄を別に出さない (同じ動画が2か所に並ばないように)
+    return [k for k in keys if k not in SP_SLICES] if "sp-rika" in keys else keys
 
 
 def _winter_buyers() -> dict:
@@ -69247,6 +69262,27 @@ def _sv_unit_math(title: str):
     return ("I" if m.group(1) == "IA" else m.group(1), int(m.group(2)), int(m.group(3)))
 
 
+# 🔭🧪 物理・化学の買い切り (ph・ch): 講義と詳解。題は「【物理 講義】第1講 速度と加速度」「【物理 詳解】第1回 …」「【理論化学】第01講 …」の形
+_SV_PH_PARTS = (("物理 講義", "講義", 30), ("物理 詳解", "詳解", 10))
+_SV_CH_PARTS = (("化学基礎", "化学基礎", 28), ("理論化学", "理論", 23), ("無機化学", "無機", 18), ("有機化学", "有機", 22), ("化学 詳解", "詳解", 10))
+_SV_SCI_RE = re.compile(r"^\s*【([^】]{1,20})】\s*第\s*0*(\d{1,2})\s*[講回]")
+
+
+def _sv_sci_units(parts) -> list:
+    return [(k, n) for _h, k, total in parts for n in range(1, total + 1)]
+
+
+def _sv_unit_sci(parts):
+    """「【理論化学】第04講 …」→ ("理論", 4)。見出しが表に無ければ None。"""
+    heads = {h: k for h, k, _t in parts}
+
+    def unit(title: str):
+        m = _SV_SCI_RE.match(unicodedata.normalize("NFKC", title or ""))
+        k = heads.get(" ".join(m.group(1).split())) if m else None
+        return (k, int(m.group(2))) if k else None
+    return unit
+
+
 class _SvCourse:
     """単品の動画講座 1 つ分の値 (SV_COURSES の 1 行)。
     parts = セット (2 つ以上の講座をまとめて 1 回で買う) のときの中身の講座の code。セットには動画を登録しない
@@ -69262,7 +69298,8 @@ class _SvCourse:
         self.units, self.unit_of, self.unit_word, self.total = frozenset(units), unit_of, unit_word, len(units)
         self.mail_contents, self.mail_howto, self.ask_word, self.portal_note = mail_contents, mail_howto, ask_word, portal_note
         self.tag = "juku-payment-" + {"ek2": "eikenp2kakomon", "nr": "nankanreading", "nw": "nankanwriting", "gd": "gendaibun",
-                                      "nh": "nihonshikanzen", "mt": "mathreidai", "nhmt": "mathnihonshiset"}.get(code, code)
+                                      "nh": "nihonshikanzen", "mt": "mathreidai", "nhmt": "mathnihonshiset",
+                                      "ph": "physicsfull", "ch": "chemistryfull", "phch": "physchemset"}.get(code, code)
         self.sales_from = os.getenv(f"{env}_SALES_FROM", "").strip()   # 例 "2026-12-24"。空 = 販売前 (決済画面を作らない)
         if self.sales_from and not _EP1_DATE_RE.match(self.sales_from):
             log.error(f"[sv] {env}_SALES_FROM の形が違います (YYYY-MM-DD): {self.sales_from!r} — 販売の入口は閉じたまま")
@@ -69304,7 +69341,7 @@ SV_COURSES = {c_.code: c_ for c_ in (
               ask_word="現代文読解", portal_note=("第1回から順に並びます（上から第1回）。各動画の「📄 教材（PDF）」から、テキストと授業ノートの PDF を開けます。問題冊子を手元に置いて、"
                                              "「考えよう」や設問の画面で動画を止めながら進めてください。動画の最後の「塾生アプリで質問」は通塾生向けの案内です。この講座のご質問は公式 LINE へお送りください。"), needs_material=True),
     # 🏯 共通テスト日本史 完全版 (全60回・2026-12-29 塾長: 29,800円・5か月)。同じ動画は科目の月額プランの社会 (sp-shakai) にもあるが、
-    #   月額の新規の申込には日本史を付けない (SP_PLANS の spall3・spallen3。前からの契約者は spall・spallen のまま見られる)。CEO には nh-kanzen で 60 行を別に登録する
+    #   月額の新規の申込には日本史を付けない (SP_SPLIT_FROM の日から。前からの契約者は spall・spallen のまま見られる)。CEO には nh-kanzen で 60 行を別に登録する
     _SvCourse(code="nh", env="NH", label="共通テスト日本史 完全版", short="日本史 完全版", name="共通テスト日本史 完全版（全60回）",
               key="nh-kanzen", page="nihonshi-kanzen", price=29800, months=5, sku="nh-std",
               product_name="全60回（授業動画60本＋PDF 300点）", units=range(1, 61), unit_of=_sv_unit_lesson, unit_word="全60回",
@@ -69329,6 +69366,29 @@ SV_COURSES = {c_.code: c_ for c_ in (
               mail_contents="共通テスト日本史 完全版（全60回）と数学 例題解説（数学Ⅰ・A・Ⅱ・B）の動画とテキスト",
               mail_howto="視聴ページに、日本史と数学の2つの講座が並びます。日本史は第1回から、数学は問題編で例題を解いてから動画をご覧ください。",
               ask_word="日本史と数学のセット", portal_note="", needs_material=True, parts=("nh", "mt")),
+    # 🔭 物理 (講義30本＋詳解10本・2026-12-29 塾長: 12,800円・5か月)。講義は科目の月額プラン (物理) にもある。詳解はこの買い切りだけ
+    _SvCourse(code="ph", env="PH", label="物理 講義＋詳解", short="物理 講義＋詳解", name="物理 講義＋詳解（全40本）",
+              key="ph-butsuri", page="butsuri", price=12800, months=5, sku="ph-std",
+              product_name="物理の講義30本＋詳解10本（各回のテキストの PDF つき）", units=_sv_sci_units(_SV_PH_PARTS), unit_of=_sv_unit_sci(_SV_PH_PARTS), unit_word="全40本",
+              mail_contents="物理の講義30本・詳解10本の動画と、各回のテキストの PDF",
+              mail_howto="講義（1本 約10〜12分）で考え方をつかんでから、同じ分野の詳解（1本 約40分）で例題と演習に進むのがおすすめです。",
+              ask_word="物理", portal_note=("講義・詳解の順にまとめて並びます（同じ見出しの中は第1講・第1回から順）。見出しを押すと開きます。各動画の「📄 教材（PDF）」から、その回のテキストの PDF を開けます。"
+                                       "動画の最後の「塾生アプリで質問」は通塾生向けの案内です。この講座のご質問は公式 LINE へお送りください。"), needs_material=True),
+    # 🧪 化学 (化学基礎28・理論23・無機18・有機22 の講義91本＋詳解10本・2026-12-29 塾長: 17,800円・5か月)
+    _SvCourse(code="ch", env="CH", label="化学 講義＋詳解", short="化学 講義＋詳解", name="化学 講義＋詳解（全101本）",
+              key="ch-kagaku", page="kagaku", price=17800, months=5, sku="ch-std",
+              product_name="化学基礎・理論・無機・有機の講義91本＋詳解10本（各回のテキストの PDF つき）", units=_sv_sci_units(_SV_CH_PARTS), unit_of=_sv_unit_sci(_SV_CH_PARTS), unit_word="全101本",
+              mail_contents="化学基礎・理論化学・無機化学・有機化学の講義91本・詳解10本の動画と、各回のテキストの PDF",
+              mail_howto="講義（1本 約5〜17分）で考え方をつかんでから、同じ分野の詳解（1本 約45分）で例題と演習に進むのがおすすめです。",
+              ask_word="化学", portal_note=("化学基礎・理論・無機・有機・詳解の順にまとめて並びます（同じ見出しの中は第1講・第1回から順）。見出しを押すと開きます。各動画の「📄 教材（PDF）」から、その回のテキストの PDF を開けます。"
+                                       "動画の最後の「塾生アプリで質問」は通塾生向けの案内です。この講座のご質問は公式 LINE へお送りください。"), needs_material=True),
+    # 🎁 物理＋化学のセット (27,800円・5か月)。動画は登録しない
+    _SvCourse(code="phch", env="PHCH", label="物理＋化学 セット", short="物理＋化学 セット", name="物理＋化学 講義＋詳解 セット",
+              key="phch-set", page="butsuri-kagaku-set", price=27800, months=5, sku="phch-set",
+              product_name="物理 講義＋詳解（全40本）と化学 講義＋詳解（全101本）", units=[], unit_of=lambda t_: None, unit_word="2つの講座",
+              mail_contents="物理 講義＋詳解（全40本）と化学 講義＋詳解（全101本）の動画とテキスト",
+              mail_howto="視聴ページに、物理と化学の2つの講座が並びます。どちらも、講義で考え方をつかんでから、同じ分野の詳解に進むのがおすすめです。",
+              ask_word="物理と化学のセット", portal_note="", needs_material=True, parts=("ph", "ch")),
 )}
 for c_ in SV_COURSES.values():
     c_.parts = tuple(SV_COURSES[p_] for p_ in c_.part_codes)
@@ -71512,47 +71572,96 @@ SP_SALES_FROM = os.getenv("SP_SALES_FROM", "").strip()   # 例 "2026-12-15"。�
 SP_LOOKUP_PREFIX = "subjpass_"
 SP_SUBJECTS = {"sp-math": "数学（塾の自作動画）", "sp-kokugo": "国語（塾の自作動画）", "sp-rika": "理科（塾の自作動画）",
                "sp-shakai": "社会（塾の自作動画・順次公開）"}
+# 🔬 [2026-12-29 塾長] 新しい申込は、理科を物理・化学・生物の 3 科目に分けて売る (各 1,500 円)。動画は今までどおり sp-rika に登録し、
+#   題の頭の【物理…】【化学…】【生物…】で見せる分を絞る (_sp_slice_of)。登録し直し・二重の登録はしない。
+#   sp-rika を持つ人 (前からの契約者・通塾生の付与) は、今までどおり理科の動画を全部見られる。
+SP_SLICES = {"sp-butsuri": "物理（塾の自作動画）", "sp-kagaku": "化学（塾の自作動画）", "sp-seibutsu": "生物（塾の自作動画）"}
+_SP_SLICE_WORDS = (("物理", "sp-butsuri"), ("化学", "sp-kagaku"), ("生物", "sp-seibutsu"))
+SP_SUBJECTS.update(SP_SLICES)
 COURSE_KEYS.update(SP_SUBJECTS)   # 英語の月額講座と同じ仕組み (同期・解約・お知らせ・CEO の登録) で扱う
-SP_SUBJ_FORM = {"math": "sp-math", "kokugo": "sp-kokugo", "rika": "sp-rika"}   # 申込ページで選べる科目 (社会は選べない)
 _SP_ENGLISH = ["kaishaku", "bunpo", "kyotsu"]
 SP_PLANS = {
-    "sp1-math": {"name": "1科目パス（数学）", "price": 1500, "keys": ["sp-math"]},
-    "sp1-kokugo": {"name": "1科目パス（国語）", "price": 1500, "keys": ["sp-kokugo"]},
-    "sp1-rika": {"name": "1科目パス（理科）", "price": 1500, "keys": ["sp-rika"]},
-    "sp2-math-kokugo": {"name": "2科目セット（数学・国語）", "price": 2500, "keys": ["sp-math", "sp-kokugo"]},
-    "sp2-math-rika": {"name": "2科目セット（数学・理科）", "price": 2500, "keys": ["sp-math", "sp-rika"]},
-    "sp2-kokugo-rika": {"name": "2科目セット（国語・理科）", "price": 2500, "keys": ["sp-kokugo", "sp-rika"]},
-    "sp3": {"name": "3科目セット（数学・国語・理科）", "price": 3300, "keys": ["sp-math", "sp-kokugo", "sp-rika"]},
-    # ★spall・spallen は 2026-12-29 から新しくは売らない (社会＝日本史を新規の申込に付けないため・塾長)。前からの契約者の Price
-    #   (lookup_key subjpass_spall_monthly・subjpass_spallen_monthly) の見られる科目はこの行で決まるので、行は消さない・keys を変えない
-    #   (消す・変えると、契約中の人の日本史が次の同期で見られなくなる)。通塾生のオプション (sp_grants) も spall の keys のまま
+    # ▼ 前のプラン (2026-12-09〜)。SP_SPLIT_FROM の日から新しくは売らない (legacy)。前からの契約者の見られる科目は Price の lookup_key
+    #   (subjpass_<プラン>_monthly) からこの行で決まるので、行は消さない・keys を変えない (消す・変えると、契約中の人の理科や
+    #   日本史が次の同期で見られなくなる)。通塾生のオプション (sp_grants) も spall の keys のまま (日本史つき)
+    "sp1-rika": {"name": "1科目パス（理科）", "price": 1500, "keys": ["sp-rika"], "legacy": True},
+    "sp2-math-rika": {"name": "2科目セット（数学・理科）", "price": 2500, "keys": ["sp-math", "sp-rika"], "legacy": True},
+    "sp2-kokugo-rika": {"name": "2科目セット（国語・理科）", "price": 2500, "keys": ["sp-kokugo", "sp-rika"], "legacy": True},
+    "sp3": {"name": "3科目セット（数学・国語・理科）", "price": 3300, "keys": ["sp-math", "sp-kokugo", "sp-rika"], "legacy": True},
     "spall": {"name": "全科目パス（数学・国語・理科・社会）", "price": 3980, "keys": ["sp-math", "sp-kokugo", "sp-rika", "sp-shakai"], "legacy": True},
     "spallen": {"name": "全科目＋英語（全科目パス＋英文解釈・英文法・共通テスト対策）", "price": 5980,
                 "keys": ["sp-math", "sp-kokugo", "sp-rika", "sp-shakai"] + _SP_ENGLISH, "legacy": True},
-    # 新しく申し込む人の「英語つき」(社会なし)。★値段は塾長の答え待ちの案 (下書き「数学と日本史の買い切り_申込ページ_下書き/塾長に選んでもらうこと.md」)
-    "sp3en": {"name": "3科目＋英語（数学・国語・理科＋英文解釈・英文法・共通テスト対策）", "price": 5300,
-              "keys": ["sp-math", "sp-kokugo", "sp-rika"] + _SP_ENGLISH},
 }
-SP_SALE_PLANS = {k: v for k, v in SP_PLANS.items() if not v.get("legacy")}   # 申込ページで選べるプラン
+# ▼ 新しいプラン: 数学・国語・物理・化学・生物の 5 科目から 1〜3 科目 (社会＝日本史は入れない・買い切り nh だけ)。プランの id は科目の並びで決まる
+SP_SUBJ_FORM = {"math": "sp-math", "kokugo": "sp-kokugo", "butsuri": "sp-butsuri", "kagaku": "sp-kagaku", "seibutsu": "sp-seibutsu"}   # 申込ページで選べる科目
+_SP_KIND = {"sp1": (1, 1500, "1科目パス", []), "sp2": (2, 2500, "2科目セット", []), "sp3": (3, 3300, "3科目セット", []),
+            "sp3en": (3, 5300, "3科目＋英語", _SP_ENGLISH)}   # 種類 → (選ぶ科目の数, 月額, 名前, 足す講座)。★sp3en の 5,300 円は案
+for _kind, (_n, _price, _nm, _add) in _SP_KIND.items():
+    for _cb in itertools.combinations(SP_SUBJ_FORM, _n):
+        _names = "・".join(SP_SUBJECTS[SP_SUBJ_FORM[x]].split("（")[0] for x in _cb)
+        SP_PLANS["-".join((_kind,) + _cb)] = {"name": f"{_nm}（{_names}{'＋英文解釈・英文法・共通テスト対策' if _add else ''}）", "price": _price,
+                                              "keys": [SP_SUBJ_FORM[x] for x in _cb] + list(_add)}
+del _kind, _n, _price, _nm, _add, _cb, _names
+_SP_OLD_FORM = {"math": "sp-math", "kokugo": "sp-kokugo", "rika": "sp-rika"}   # 切り替え前の申込ページの科目
+_SP_OLD_SALE = ("sp1-math", "sp1-kokugo", "sp1-rika", "sp2-math-kokugo", "sp2-math-rika", "sp2-kokugo-rika", "sp3", "spall", "spallen")
 SP_REQUIRED_SUBJECTS = ("sp-math", "sp-kokugo", "sp-rika")   # 入口を開く前に公開済みの動画が要る科目
+# 新しいプランに切り替える日 (JST)。空 = 前のプランのまま売る (push しただけでは今の申込ページは変わらない)。日本史・数学の買い切りの受付開始と
+# 同じ日にし、その日に申込ページ subjects.html も差し替える
+SP_SPLIT_FROM = os.getenv("SP_SPLIT_FROM", "").strip()
 _SP_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 if SP_SALES_FROM and not _SP_DATE_RE.match(SP_SALES_FROM):
     log.error(f"[sp] SP_SALES_FROM の形が違います (YYYY-MM-DD): {SP_SALES_FROM!r} — 販売の入口は閉じたまま")
+if SP_SPLIT_FROM and not _SP_DATE_RE.match(SP_SPLIT_FROM):
+    log.error(f"[sp] SP_SPLIT_FROM の形が違います (YYYY-MM-DD): {SP_SPLIT_FROM!r} — 前のプランのまま")
 _SP_PRICE_CACHE: dict = {}
 _SP_PRICE_LOCK = threading.Lock()
+
+
+def _sp_split_on(today: Optional[str] = None) -> bool:
+    """新しいプラン (物理・化学・生物に分ける・日本史なし) に切り替わったか。"""
+    return bool(SP_SPLIT_FROM) and bool(_SP_DATE_RE.match(SP_SPLIT_FROM)) and (today or _winter_today()) >= SP_SPLIT_FROM
+
+
+def _sp_sale_plans() -> dict:
+    """いま申込ページで選べるプラン。"""
+    if _sp_split_on():
+        return {k: v for k, v in SP_PLANS.items() if not v.get("legacy")}
+    return {k: SP_PLANS[k] for k in _SP_OLD_SALE}
+
+
+def _sp_slice_of(title: str) -> str:
+    """理科 (sp-rika) の動画の題の頭の【…】 → 物理・化学・生物のキー。読めなければ ""。"""
+    m = re.match(r"^\s*【([^】]{1,40})】", unicodedata.normalize("NFKC", title or ""))
+    hit = [k for w, k in _SP_SLICE_WORDS if m and w in m.group(1)]
+    return hit[0] if len(hit) == 1 else ""
+
+
+def _sp_view_key(course_key: str, title: str, allowed) -> str:
+    """その動画を、どの講座の動画として見せるか。見られなければ ""。
+    理科の動画は、理科を持つ人には理科・物理などを持つ人にはその科目の分だけ。科目が読めない理科の動画は、買った科目が欠けないように、
+    持っている科目の 1 つ目に出す。"""
+    if course_key in allowed:
+        return course_key
+    if course_key != "sp-rika":
+        return ""
+    k = _sp_slice_of(title)
+    if not k:
+        return next((x for x in SP_SLICES if x in allowed), "")
+    return k if k in allowed else ""
 
 
 def _sp_plan_from_form(kind: str, subjects: list) -> str:
     """申込ページの「プラン」と「科目」の選択 → SP_PLANS のキー。合わなければ ""。"""
     kind = (kind or "").strip()
-    picked = sorted({SP_SUBJ_FORM[x] for x in subjects if x in SP_SUBJ_FORM}, key=list(SP_SUBJ_FORM.values()).index)
-    if kind in SP_SALE_PLANS and not kind.startswith(("sp1", "sp2")):
-        return kind   # 前の申込ページ (spall・spallen) から来たら "" → 選び直しの案内 (新しい契約に日本史を付けない)
-    if kind == "sp1" and len(picked) == 1:
-        return "sp1-" + picked[0][3:]
-    if kind == "sp2" and len(picked) == 2:
-        return "sp2-" + picked[0][3:] + "-" + picked[1][3:]
-    return ""
+    if _sp_split_on():
+        picked = [x for x in SP_SUBJ_FORM if x in set(subjects)]
+        plan = "-".join([kind] + picked)
+        return plan if kind in _SP_KIND and len(picked) == _SP_KIND[kind][0] and plan in SP_PLANS and "rika" not in subjects else ""
+    if kind in ("sp3", "spall", "spallen"):
+        return kind
+    picked = [x for x in _SP_OLD_FORM if x in set(subjects)]
+    plan = "-".join([kind] + picked)
+    return plan if kind in ("sp1", "sp2") and len(picked) == int(kind[2]) and plan in _SP_OLD_SALE else ""
 
 
 def _sp_on_sale(today: Optional[str] = None) -> bool:
@@ -71574,7 +71683,7 @@ def _sp_video_counts(today: Optional[str] = None) -> dict:
     conn = db()
     try:
         c = conn.cursor()
-        c.execute("SELECT course_key, publish_date FROM course_videos WHERE is_published = 1 AND course_key IN (?,?,?,?)",
+        c.execute("SELECT course_key, publish_date, title FROM course_videos WHERE is_published = 1 AND course_key IN (" + ",".join("?" * len(SP_SUBJECTS)) + ")",
                   tuple(SP_SUBJECTS))
         rows = c.fetchall()
     finally:
@@ -71584,13 +71693,21 @@ def _sp_video_counts(today: Optional[str] = None) -> dict:
         if r["publish_date"] and str(r["publish_date"])[:10] > today:
             continue
         out[r["course_key"]] = out.get(r["course_key"], 0) + 1
+        sl = _sp_slice_of(r["title"]) if r["course_key"] == "sp-rika" else ""
+        if sl:
+            out[sl] += 1
     return out
+
+
+def _sp_required() -> tuple:
+    """入口を開く前に公開済みの動画が要る科目。分けたあとは物理・化学・生物のそれぞれに要る。"""
+    return tuple(SP_SUBJ_FORM.values()) if _sp_split_on() else SP_REQUIRED_SUBJECTS
 
 
 def _sp_entry_ready(counts: Optional[dict] = None) -> bool:
     counts = counts if counts is not None else _sp_video_counts()
     return (_sp_on_sale() and os.getenv("SP_CHECKOUT_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
-            and bool(STRIPE_SECRET_KEY) and all(counts.get(k, 0) > 0 for k in SP_REQUIRED_SUBJECTS))
+            and bool(STRIPE_SECRET_KEY) and all(counts.get(k, 0) > 0 for k in _sp_required()))
 
 
 def _sp_price_id(plan: str) -> str:
@@ -71654,7 +71771,7 @@ def sp_status():
         log.warning(f"[sp] status lookup failed: {type(e).__name__}")
         return JSONResponse({"ok": False}, status_code=503, headers=hdr)
     return JSONResponse({"ok": True, "on_sale": ready, "counts": {k[3:]: v for k, v in counts.items()},
-                         "plans": [{"id": k, "name": v["name"], "price": v["price"]} for k, v in SP_SALE_PLANS.items()]}, headers=hdr)
+                         "plans": [{"id": k, "name": v["name"], "price": v["price"]} for k, v in _sp_sale_plans().items()]}, headers=hdr)
 
 
 @app.get("/api/sp/checkout")
@@ -71692,11 +71809,11 @@ def sp_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
     except HTTPException:
         return _sp_error_page("短い時間に何度もお手続きがありました。10 分ほど待ってからもう一度お試しください。", 429)
     plan = _sp_plan_from_form(_f("plan"), [x.strip() for x in (form.get("subj") or [])])
-    if not plan and _f("plan") in ("spall", "spallen"):
+    if _sp_split_on() and (_f("plan") in ("spall", "spallen") or "rika" in (form.get("subj") or []) or (_f("plan") == "sp3" and not form.get("subj"))):
         return _sp_error_page("このプランは、新しいお申し込みの受付を終えました（申込ページが古いままです）。", 400,
                               next_step="お手数ですが、申込ページを開き直して、プランを選び直してください。")
-    if plan not in SP_PLANS:
-        return _sp_error_page("プランと科目の選び方が読み取れませんでした。1科目パスは1つ、2科目セットは2つの科目を選んでください。")
+    if plan not in _sp_sale_plans():
+        return _sp_error_page("プランと科目の選び方が読み取れませんでした。1科目パスは1つ、2科目セットは2つの科目、3科目のプランは3つの科目を選んでください。")
     app_id = _f("app_id")
     if not _WINTER_APP_ID_RE.match(app_id):
         app_id = ""
@@ -71705,7 +71822,7 @@ def sp_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
         member = _course_member_refresh(email)
     except Exception:
         return _sp_error_page("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
-    if not all(counts.get(k, 0) > 0 for k in SP_REQUIRED_SUBJECTS):
+    if not all(counts.get(k, 0) > 0 for k in _sp_required()):
         return _sp_error_page("ただいま講座の準備中のため、お申し込みを受け付けていません。公式 LINE またはメールでお問い合わせください。", 503)
     have = set(member["courses"]) if (member and member.get("status") == "active") else set()
     if have & set(SP_SUBJECTS):
@@ -71716,7 +71833,7 @@ def sp_checkout(request: Request, body: bytes = Depends(_raw_body_dep)):
                                         "ごきょうだいの分は、別のメールアドレスでお申し込みください。")
     if any(k in _SP_ENGLISH for k in SP_PLANS[plan]["keys"]) and have & set(_SP_ENGLISH):
         return _sp_error_page("このメールアドレスで、英語の月額講座をご契約中です。", 409,
-                              next_step="「全科目＋英語」へのお切りかえは、公式 LINE またはメールでお知らせください。英語の月額講座のお支払いと重ならないように、塾で切りかえます。")
+                              next_step="英語つきのプランへのお切りかえは、公式 LINE またはメールでお知らせください。英語の月額講座のお支払いと重ならないように、塾で切りかえます。")
     spec = SP_PLANS[plan]
     try:
         price_id = _sp_price_id(plan)
@@ -72696,9 +72813,7 @@ def _course_notify_import_prepare(course_key: str, videos: list):
             conn.close()
         jobs = []
         for m in members:
-            if not _course_member_wants_notice(m, course_key):
-                continue
-            pending = [v for v in videos if (int(v["id"]), m["email"]) not in done]
+            pending = [v for v in videos if (int(v["id"]), m["email"]) not in done and _course_member_wants_video(m, course_key, v.get("title") or "")]
             if pending:
                 jobs.append((m, pending))
     except Exception:
@@ -72772,7 +72887,7 @@ def admin_course_playlist_save(payload: CoursePlaylistSaveRequest, request: Requ
     _check_rate_limit_ip(request, bucket="course_admin", limit=60, window=60)
     _verify_admin_required(authorization)
     key = (payload.course_key or "").strip()
-    if key not in COURSE_KEYS:
+    if key not in COURSE_KEYS or key in SP_SLICES:   # 物理・化学・生物は「理科」の再生リストから入る
         raise HTTPException(status_code=400, detail="講座の指定が不正です")
     raw = (payload.playlist or "").strip()
     pid = ""

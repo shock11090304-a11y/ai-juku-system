@@ -131,14 +131,26 @@ def main():
           and "sp-shakai" not in P["sp3"]["keys"])
     check("A3. 社会は単独で売らない (1科目・2科目に社会なし)", all("sp-shakai" not in v["keys"] for k, v in P.items() if k.startswith(("sp1", "sp2"))))
     f = mod._sp_plan_from_form
-    check("A4. 申込ページの選び方 → プラン", f("sp1", ["rika"]) == "sp1-rika" and f("sp2", ["rika", "math"]) == "sp2-math-rika"
-          and f("sp2", ["kokugo", "rika"]) == "sp2-kokugo-rika" and f("sp3en", []) == "sp3en" and f("sp3", ["math"]) == "sp3")
-    check("A4b. 2026-12-29 から新しい申込に日本史 (社会) を付けない: 全科目パス・全科目＋英語は選べない・前の契約の行は残す",
-          f("spall", []) == "" and f("spallen", []) == "" and P["spall"].get("legacy") and P["spallen"].get("legacy")
-          and all("sp-shakai" not in v["keys"] for v in mod.SP_SALE_PLANS.values()) and "spall" not in mod.SP_SALE_PLANS
-          and set(["kaishaku", "bunpo", "kyotsu"]) <= set(P["sp3en"]["keys"]))
+    check("A4. 切り替え前は、今の申込ページのまま売る (理科まとめて・全科目パスも)", f("sp1", ["rika"]) == "sp1-rika" and f("sp2", ["rika", "math"]) == "sp2-math-rika"
+          and f("sp2", ["kokugo", "rika"]) == "sp2-kokugo-rika" and f("spall", []) == "spall" and f("spallen", []) == "spallen" and f("sp3", ["math"]) == "sp3" and f("sp1", ["butsuri"]) == "")
     check("A5. 数が合わない・社会を選ぶ・知らない値は空", f("sp1", ["math", "rika"]) == "" and f("sp2", ["math"]) == ""
           and f("sp1", ["shakai"]) == "" and f("spx", []) == "" and f("sp1", ["math", "math"]) == "sp1-math")
+    real_split = mod.SP_SPLIT_FROM
+    mod.SP_SPLIT_FROM = "2026-01-01"
+    sale = mod._sp_sale_plans()
+    check("A7. 切り替え後: 5科目から選ぶ (1科目5・2科目10・3科目10・3科目＋英語10)・理科まとめて・全科目パスは売らない",
+          len(sale) == 35 and f("sp1", ["butsuri"]) == "sp1-butsuri" and f("sp2", ["kagaku", "math"]) == "sp2-math-kagaku" and f("sp3", ["kagaku", "butsuri", "math"]) == "sp3-math-butsuri-kagaku"
+          and f("sp3en", ["kagaku", "butsuri", "math"]) == "sp3en-math-butsuri-kagaku" and not {"spall", "spallen", "sp1-rika", "sp3"} & set(sale)
+          and [f("spall", []), f("sp3", []), f("sp1", ["rika"]), f("sp3", ["math", "kokugo", "rika"]), f("sp2", ["math"]), f("sp1", ["shakai"])] == [""] * 6)
+    check("A8. 切り替え後の新しいプランに日本史 (社会) も理科まとめても入らない・値段は 1,500／2,500／3,300／5,300円",
+          all("sp-shakai" not in v["keys"] and "sp-rika" not in v["keys"] for v in sale.values()) and {k.split("-")[0]: v["price"] for k, v in sale.items()} == {"sp1": 1500, "sp2": 2500, "sp3": 3300, "sp3en": 5300}
+          and all(len(f"subjpass_{k}_monthly") <= 200 and len(v["name"]) <= 100 for k, v in sale.items()))
+    mod.SP_SPLIT_FROM = "2099-01-01"
+    check("A9. 切り替える日の前は前のプラン・前の契約の行は残す", set(mod._sp_sale_plans()) == set(mod._SP_OLD_SALE) and all(P[k].get("legacy") for k in ("sp1-rika", "sp3", "spall", "spallen")))
+    mod.SP_SPLIT_FROM = real_split
+    sl = mod._sp_slice_of
+    check("A10. 理科の動画の見出しから物理・化学・生物を読む", [sl(t) for t in ("【化学（有機化学）】第04講 x", "【化学基礎】第01講 x", "【物理 講義】第1講 x", "【生物 実験考察】x", "【理論】x", "化学 x", "【物理・化学】x")]
+          == ["sp-kagaku", "sp-kagaku", "sp-butsuri", "sp-seibutsu", "", "", ""])
     check("A6. 科目は英語の月額講座と同じ表 (COURSE_KEYS) に入る", all(k in mod.COURSE_KEYS for k in mod.SP_SUBJECTS)
           and mod.COURSE_KEYS["kaishaku"] == "英文解釈講座")
 
@@ -146,8 +158,7 @@ def main():
     r = form_post(client, {"email": "a@example.invalid", "plan": "sp1", "subj": "math"})
     check("B1. 販売開始前は 403 の日本語の HTML", r.status_code == 403 and "受け付けていません" in r.text)
     st = client.get("/api/sp/status").json()
-    check("B2. 状態 API: 受付前は on_sale=false・選べるプラン 8 つ (全科目パス・全科目＋英語は出さない)", st.get("ok") and st["on_sale"] is False and len(st["plans"]) == 8
-          and not {"spall", "spallen"} & {x["id"] for x in st["plans"]})
+    check("B2. 状態 API: 受付前は on_sale=false・切り替え前はプラン 9 つ", st.get("ok") and st["on_sale"] is False and len(st["plans"]) == 9)
     mod.SP_SALES_FROM = "2026-01-01"
     r = form_post(client, {"email": "a@example.invalid", "plan": "sp1", "subj": "math"})
     check("B3. 動画が無い科目があると 503 (すぐ見られると書いて売るため)", r.status_code == 503 and "準備中" in r.text)
@@ -157,7 +168,7 @@ def main():
                                                            "publish_date": "2026-01-02", "notify": False}, headers=ADMIN)
         check(f"B4. CEO から {key} に動画を登録できる", rr.status_code == 200, rr.text)
     st = client.get("/api/sp/status").json()
-    check("B5. 状態 API: 受付中・科目ごとの本数 (社会は 0)", st["on_sale"] is True and st["counts"] == {"math": 1, "kokugo": 1, "rika": 1, "shakai": 0}, st)
+    check("B5. 状態 API: 受付中・科目ごとの本数 (社会は 0)", st["on_sale"] is True and st["counts"] == {"math": 1, "kokugo": 1, "rika": 1, "shakai": 0, "butsuri": 0, "kagaku": 1, "seibutsu": 0}, st)
     r = form_post(client, {"email": "a@example.invalid", "plan": "sp2", "subj": ["rika", "math"], "app_id": "abc12345"})
     check("B6. フォーム送信 → Stripe へ 303", r.status_code == 303 and r.headers.get("location", "").startswith("https://checkout.stripe.com/"), r.text[:200])
     kw = fake.sessions[-1] if fake.sessions else {}
@@ -191,9 +202,9 @@ def main():
     check("C1. 前からの全科目＋英語の契約は、今までどおり 7 講座 (日本史＝社会も見られる)", mod._course_keys_from_subscription(sub)
           == sorted(["sp-math", "sp-kokugo", "sp-rika", "sp-shakai", "kaishaku", "bunpo", "kyotsu"]))
     sub_a = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_spall_monthly"}}]}}
-    sub_n = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_sp3en_monthly"}}]}}
-    check("C1b. 前からの全科目パスは社会つきのまま・新しい3科目＋英語は社会なし", "sp-shakai" in mod._course_keys_from_subscription(sub_a)
-          and mod._course_keys_from_subscription(sub_n) == sorted(["sp-math", "sp-kokugo", "sp-rika", "kaishaku", "bunpo", "kyotsu"]))
+    sub_n = {"metadata": {"system": "juku-payment-course"}, "items": {"data": [{"price": {"lookup_key": "subjpass_sp3en-math-butsuri-kagaku_monthly"}}]}}
+    check("C1b. 前からの全科目パスは社会つきのまま・新しい3科目＋英語は選んだ科目と英語だけ", "sp-shakai" in mod._course_keys_from_subscription(sub_a)
+          and mod._course_keys_from_subscription(sub_n) == sorted(["sp-math", "sp-butsuri", "sp-kagaku", "kaishaku", "bunpo", "kyotsu"]))
     sub2 = {"metadata": {"system": "juku-payment-course", "combo": "sp-kokugo"}, "items": {"data": [{"price": {"lookup_key": ""}}]}}
     check("C2. lookup_key が無ければ metadata.combo", mod._course_keys_from_subscription(sub2) == ["sp-kokugo"])
     sub3 = {"metadata": {}, "items": {"data": [{"price": {"lookup_key": "subjpass_nope_monthly"}}]}}
@@ -234,10 +245,8 @@ def main():
     # ---- E. 二重の契約 ----
     r = form_post(client, {"email": "new@example.invalid", "plan": "sp1", "subj": "kokugo"})
     check("E1. 科目プラン契約中は 409 (変更は LINE で)", r.status_code == 409 and "ご契約中" in r.text and "LINE" in r.text)
-    r = form_post(client, {"email": "eng@example.invalid", "plan": "sp3en"})
-    check("E2. 英語の講座を契約中に3科目＋英語は 409", r.status_code == 409 and "英語の月額講座" in r.text)
-    r = form_post(client, {"email": "old@example.invalid", "plan": "spall"})
-    check("E2b. 古い申込ページから全科目パスで来たら 400 (選び直しの案内・決済画面を作らない)", r.status_code == 400 and "受付を終えました" in r.text)
+    r = form_post(client, {"email": "eng@example.invalid", "plan": "spallen"})
+    check("E2. 英語の講座を契約中に全科目＋英語は 409", r.status_code == 409 and "英語の月額講座" in r.text)
     n = len(fake.sessions)
     r = form_post(client, {"email": "eng@example.invalid", "plan": "sp1", "subj": "math"})
     check("E3. 英語の講座を契約中でも科目プランは買える", r.status_code == 303 and len(fake.sessions) == n + 1)
@@ -276,11 +285,52 @@ def main():
           sorted(x["key"] for x in me4.get("sp", [])) == ["sp-kokugo", "sp-math", "sp-rika", "sp-shakai"]
           and len([x for x in me4["courses"] if x["key"] == "sp-math"]) == 1, me4.get("courses"))
 
+    # ---- J. 物理・化学・生物に分けたプラン ----
+    def add_v(title, yid):
+        return client.post("/api/admin/course/videos", json={"course_key": "sp-rika", "title": title, "youtube_url": "https://youtu.be/" + yid, "publish_date": "2026-01-02", "notify": False}, headers=ADMIN).json()["id"]
+    vp, vb = add_v("【物理 講義】第1講 速度と加速度", "PPPPPPPPPP1"), add_v("【生物 講義】第1講 細胞", "BBBBBBBBBB1")
+    r = client.post("/api/admin/course/videos", json={"course_key": "sp-butsuri", "title": "x", "youtube_url": "https://youtu.be/QQQQQQQQQQ1", "notify": False}, headers=ADMIN)
+    check("J1. 物理・化学・生物の講座には直接登録させない (理科まとめての人に見えなくなるため)", r.status_code == 400 and "「理科」に" in r.text, r.text)
+    mod.SP_SPLIT_FROM = "2026-01-01"
+    for body, name in (({"plan": "spall"}, "全科目パス"), ({"plan": "sp3"}, "前の3科目セット"), ({"plan": "sp1", "subj": "rika"}, "理科まとめて")):
+        n = len(fake.sessions)
+        r = form_post(client, dict({"email": "old@example.invalid"}, **body))
+        check(f"J2. 切り替え後に古い申込ページから{name}で来たら 400 (決済画面を作らない)", r.status_code == 400 and "受付を終えました" in r.text and len(fake.sessions) == n)
+    r = form_post(client, {"email": "sci@example.invalid", "plan": "sp2", "subj": ["kagaku", "butsuri"]})
+    kw = fake.sessions[-1]
+    check("J3. 物理・化学の2科目セットは 2,500円の Price で決済へ", r.status_code == 303 and kw["metadata"]["sp_plan"] == "sp2-butsuri-kagaku" and kw["metadata"]["combo"] == "sp-butsuri+sp-kagaku"
+          and any(p["lookup_key"] == "subjpass_sp2-butsuri-kagaku_monthly" and p["unit_amount"] == 2500 for p in fake.prices), kw)
+    r = form_post(client, {"email": "eng@example.invalid", "plan": "sp3en", "subj": ["math", "kagaku", "butsuri"]})
+    check("J4. 英語の講座を契約中に3科目＋英語は 409", r.status_code == 409 and "英語の月額講座" in r.text)
+    st = client.get("/api/sp/status").json()
+    check("J5. 状態 API は新しい 35 プラン・科目ごとの本数", st["on_sale"] is True and len(st["plans"]) == 35 and (st["counts"]["butsuri"], st["counts"]["seibutsu"], st["counts"]["rika"]) == (1, 1, 3), st["counts"])
+    mod.SP_SPLIT_FROM = real_split
+    def see(email, courses):
+        m_ = mod._course_upsert_member(email, courses, "", "")
+        t_ = mod._sign_session_token(m_["id"], ttl_seconds=3600, token_type="course")
+        j_ = client.get("/api/course/me", headers={"Authorization": "Bearer " + t_}).json()
+        return m_, sorted((v["course_key"], v["title"][:5]) for v in j_.get("videos", [])), [x["key"] for x in j_.get("sp", [])]
+    m1, v1, k1 = see("butsu@example.invalid", ["sp-butsuri"])
+    check("J6. 物理だけの人には、理科に登録した物理の動画だけが「物理」として見える", v1 == [("sp-butsuri", "【物理 講")] and k1 == ["sp-butsuri"], (v1, k1))
+    m2, v2, k2 = see("rika@example.invalid", ["sp-rika"])
+    check("J7. 前からの理科まとめての人は、今までどおり全部見える", len(v2) == 3 and {a for a, _ in v2} == {"sp-rika"} and k2 == ["sp-rika"], (v2, k2))
+    m3, v3, k3 = see("dup@example.invalid", ["sp-rika", "sp-butsuri"])
+    check("J8. 理科まとめてと物理の両方を持つ人に、同じ動画が 2 回出ない", len(v3) == 3 and k3 == ["sp-rika"], (v3, k3))
+    def to(vid):
+        return {x["email"] for x in mod._course_notify_targets(vid, "sp-rika")}
+    check("J9. 新着のお知らせ: 物理の動画は物理と理科まとめての人へ・生物の動画は物理だけの人へ送らない",
+          {"butsu@example.invalid", "rika@example.invalid"} <= to(vp) and "butsu@example.invalid" not in to(vb) and "rika@example.invalid" in to(vb), (to(vp), to(vb)))
+    jobs, rel = mod._course_notify_import_prepare("sp-rika", [{"id": vp, "title": "【物理 講義】第1講 速度と加速度"}, {"id": vb, "title": "【生物 講義】第1講 細胞"}])
+    rel()
+    check("J10. まとめてのお知らせも、その人の科目の分だけ", {m["email"]: len(v) for m, v in jobs}.get("butsu@example.invalid") == 1 and {m["email"]: len(v) for m, v in jobs}.get("rika@example.invalid") == 2)
+    oth = client.post("/api/admin/course/videos", json={"course_key": "sp-rika", "title": "見出しのない理科の動画", "youtube_url": "https://youtu.be/ZZZZZZZZZZ1", "publish_date": "2026-01-02", "notify": False}, headers=ADMIN)
+    check("J11. 見出しの読めない理科の動画は、買った科目が欠けないように出す", len(see("butsu@example.invalid", ["sp-butsuri"])[1]) == 2)
+
     # ---- H. 画面と表記 ----
     vw = read("api/stripe-webhook.py")
     check("H1. Vercel: 科目プランでは英語講座の案内メールを送らない", 'get("sp_plan")' in vw and "welcome mail is sent by the main server" in vw)
     ceo = read("ceo.html")
-    check("H2. CEO: 動画の登録で科目を選べる・付与の欄", all(k in ceo for k in mod.SP_SUBJECTS) and "/api/admin/sp/grants" in ceo)
+    check("H2. CEO: 動画の登録で科目を選べる・付与の欄", all(k in ceo for k in mod.SP_SUBJECTS if k not in mod.SP_SLICES) and "/api/admin/sp/grants" in ceo)
     cv = read("course-videos.html")
     check("H3. 視聴ページ: 科目の並べ方と案内", "me.sp" in cv and "spNote" in cv)
     lg = read("legal.html")
