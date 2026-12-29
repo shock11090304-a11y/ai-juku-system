@@ -657,6 +657,18 @@
           }).join('')}
         </div>`;
 
+    // 🗑 2026-12-29 塾長指示: 要らない科目のカードをまとめて消せるようにする (カードはこの端末の中だけにあり、塾側からは消せない)。
+    //   ふだんは閉じておき、押したら確認を出す。ほかの科目のカードには触らない。
+    const deleteHtml = `
+      <details class="lb-delete" style="margin-top: 1rem; font-size: 0.85rem;">
+        <summary style="cursor: pointer; color: #a1a1aa; padding: 0.4rem 0;">🗑 科目を選んで復習カードを消す</summary>
+        <p style="color: #a1a1aa; font-size: 0.8rem; margin: 0.4rem 0 0.6rem;">今は勉強しない科目のカードを、まとめて消せます。消したカードは元に戻せません。</p>
+        <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+          ${countCardsBySubject(studentId).map(x => `
+            <button type="button" class="lb-btn-delete-subject" data-subject="${_escAttr(x.subject)}" data-sid="${_escAttr(studentId)}" style="min-height: 44px; background: rgba(239,68,68,0.12); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); padding: 0.5rem 0.9rem; border-radius: 8px; font-weight: 700; cursor: pointer; font-size: 0.85rem;">${_escHtml(x.subject || 'その他')}（${x.count}枚）を消す</button>`).join('')}
+        </div>
+      </details>`;
+
     el.innerHTML = `
       <div class="lb-header" style="margin-bottom: 1rem;">
         <div style="display: flex; gap: 1rem; flex-wrap: wrap;">
@@ -668,6 +680,7 @@
       </div>
       ${stumblingHtml}
       ${dueHtml}
+      ${deleteHtml}
     `;
     // 🧮 2026-06-04 文字化け横展開: 理系カード(数学/物理/化学/生物)の LaTeX \(..\)/\[..\]/$$ を KaTeX 組版。
     //   ※ 単一 $ は英語カードの通貨表記($840 等)誤組版を避けるため delimiter に入れない (理系は \( を使う)。
@@ -725,9 +738,37 @@
           // 正解情報があれば 1.5 秒後に SRS 更新
           if (correctLetter) {
             setTimeout(() => {
+              if (!_read(sid, 'cards', {})[key]) return;  // 待つ間に科目ごと消したカード (2026-12-29)
               try { markCard(key, !!isCorrect, sid); } catch (e) { console.warn('LB.markCard (choice) failed:', e); }
             }, 1500);
           }
+          return;
+        }
+        // 🗑 科目ごとに消す (2026-12-29)
+        const delBtn = ev.target.closest('button.lb-btn-delete-subject');
+        if (delBtn) {
+          ev.preventDefault();
+          const subj = delBtn.dataset.subject || '';
+          const delSid = delBtn.dataset.sid || 'guest';
+          const row = countCardsBySubject(delSid).find(x => x.subject === subj);
+          if (!row) { renderTodayReview(el.id, delSid); return; }
+          const name = subj || 'その他';
+          if (!window.confirm(`「${name}」の復習カード ${row.count} 枚を消しますか？\n消したカードは元に戻せません。ほかの科目のカードは残ります。`)) return;
+          const removed = deleteCardsBySubject(delSid, subj);
+          renderTodayReview(el.id, delSid);
+          const msg = document.createElement('div');
+          msg.setAttribute('role', 'status');
+          msg.style.cssText = `padding:0.6rem 0.8rem; margin-bottom:0.8rem; border-radius:8px; font-size:0.88rem; ${removed ? 'background:rgba(16,185,129,0.15); color:#6ee7b7;' : 'background:rgba(239,68,68,0.15); color:#fca5a5;'}`;
+          msg.textContent = removed ? `「${name}」の復習カード ${removed} 枚を消しました。上の「今日の一手」の枚数は、画面を読み込み直すと変わります。` : 'カードを消せませんでした。画面を読み込み直して、もう一度お試しください。';
+          el.insertBefore(msg, el.firstChild);
+          msg.scrollIntoView({ block: 'nearest' });
+          // 画面の上の「要対応」の枚数も合わせる (mypage だけにある)
+          try {
+            if (window.AJ_TODO) {
+              const n = getDueReviews(delSid, 100).length;
+              window.AJ_TODO.set('reviews', n > 0 ? { label: '🔁 復習カード ' + (n > 99 ? '99+' : n) + ' 枚', target: 'lbTodayReview', order: 3 } : null);
+            }
+          } catch (_) { /* noop */ }
           return;
         }
         // 既存の手動「正解/不正解」ボタン (記述式 fallback)
@@ -760,6 +801,32 @@
     containers.forEach(id => {
       if (document.getElementById(id)) renderTodayReview(id, studentId);
     });
+  }
+
+  // ==========================================================================
+  // 🗑 科目ごとにカードを消す (2026-12-29)
+  // ==========================================================================
+  function countCardsBySubject(studentId) {
+    const counts = new Map();
+    Object.values(_read(studentId, 'cards', {})).forEach(c => {
+      const s = String(c.subject == null ? '' : c.subject);
+      counts.set(s, (counts.get(s) || 0) + 1);
+    });
+    return Array.from(counts, ([subject, count]) => ({ subject, count })).sort((a, b) => b.count - a.count);
+  }
+
+  /** その科目のカードだけを消し、消した枚数を返す。保存できなかったときは 0 */
+  function deleteCardsBySubject(studentId, subject) {
+    const cards = _read(studentId, 'cards', {});
+    const keep = {};
+    let removed = 0;
+    Object.keys(cards).forEach(k => {
+      const s = String(cards[k].subject == null ? '' : cards[k].subject);
+      if (s === subject) removed += 1; else keep[k] = cards[k];
+    });
+    if (!removed) return 0;
+    _write(studentId, 'cards', keep);
+    return Object.keys(_read(studentId, 'cards', {})).length === Object.keys(keep).length ? removed : 0;
   }
 
   // ==========================================================================
@@ -801,6 +868,8 @@
     renderTodayReview,
     markCard,
     importProblemsAsCards,
+    countCardsBySubject,
+    deleteCardsBySubject,
     analyzeStudyTimes,
     recommendStudyTime,
     renderStudyTimeWidget,
