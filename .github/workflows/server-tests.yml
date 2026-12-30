@@ -583,6 +583,9 @@ jobs:
         run: python3 scripts/health_check/test_weekly_plan.py
       - name: 基本 Opus (CLAUDE_DEFAULT_OPUS) 回帰テスト
         run: python3 scripts/health_check/test_claude_default_opus.py
+
+      - name: カリキュラム生成が 5 分で切れない (考える量・時間の上限) 回帰テスト
+        run: python3 scripts/health_check/test_curriculum_timeout.py
       - name: 合格可能性スコアの AI 分析 回帰テスト
         run: python3 scripts/health_check/test_admission_ai.py
       - name: AI 担任 (本番版) 回帰テスト

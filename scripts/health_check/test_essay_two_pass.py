@@ -13,6 +13,7 @@
 import io
 import json
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -151,7 +152,7 @@ def main():
     idx = open(os.path.join(REPO, "index.html"), encoding="utf-8").read()
     check("添削は kind 'essay' で送る", app.count("kind: 'essay'") >= 2)
     check("待ち時間の表示を直した", "採点のあと見直しもするので" in app)
-    check("index.html の app.js?v= を上げた", "app.js?v=20261210-essay-2pass" in idx)
+    check("index.html の app.js?v= を上げた", (re.search(r"app\.js\?v=(\d{8})", idx) or [0, "0"])[1] >= "20261210")
 
     print()
     if FAILURES:
