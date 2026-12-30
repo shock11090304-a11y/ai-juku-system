@@ -17087,7 +17087,8 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
         _deadline_s = 0.0
     _deadline_at = (_t.time() + _deadline_s) if _deadline_s > 0 else None
     # ⏱ 基本 Opus で替えた呼び出しは、時間の枠があれば Opus に枠の 65% までしか使わせない (遅いときに Sonnet 5.5 の出番を残す)
-    _opus_until = (_t.time() + _deadline_s * 0.65) if (_opus_by_default and _deadline_s > 0) else None
+    # 🆕 2026-12-30: 最初から Opus を頼む呼び出し (カリキュラム生成) も "_first_window" = True で同じ 65% の枠にできる
+    _opus_until = (_t.time() + _deadline_s * 0.65) if ((_opus_by_default or body.get("_first_window")) and _deadline_s > 0) else None
     _no_provider_fallback = bool(body.get("_no_provider_fallback"))
     # フォールバック chain: 重複除去
     chain = []
@@ -17109,6 +17110,7 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
         tier_body.pop("_deadline_s", None)  # 内部キー
         tier_body.pop("_no_provider_fallback", None)  # 内部キー
         tier_body.pop("_keep_model", None)  # 内部キー (基本 Opus にしない)
+        tier_body.pop("_first_window", None)  # 内部キー (最初のモデルを枠の 65% で切る)
         if _deadline_at is not None and _t.time() >= _deadline_at:
             last_error_code = last_error_code or "deadline"
             log.warning(f"[AI failsafe] deadline {_deadline_s:.0f}s reached before {model} (kind={kind})")
@@ -17168,10 +17170,15 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
                             pass
                         last_error_code = _bad
                         last_error_body = str((data.get("stop_details") or {}).get("category") or "")[:100]
-                        log.warning(f"[AI failsafe] {model} returned {_bad} (kind={kind}), advancing to next tier")
+                        # stop_reason と出力の量も残す (考える分で max_tokens を使い切ったのかを、あとから記録だけで分かるように)
+                        log.warning(f"[AI failsafe] {model} returned {_bad} (kind={kind}, stop={data.get('stop_reason')}, "
+                                    f"out={usage_obj.get('output_tokens')}/{tier_body.get('max_tokens')}), advancing to next tier")
                         _record_ai_critical_event("ai_modern_" + _bad, {
                             "model": model, "kind": kind, "student_id": student_id,
                             "category": last_error_body,
+                            "stop_reason": data.get("stop_reason"),
+                            "output_tokens": usage_obj.get("output_tokens"),
+                            "max_tokens": tier_body.get("max_tokens"),
                         })
                         break
                     if tier_idx > 0 or attempt > 0:
@@ -17310,7 +17317,8 @@ def _call_anthropic_safe(body: dict, *, kind: str = "chat", student_id: int = No
     # Tier 5: OpenAI 最終 fallback (2026-05-10 塾長指示・3段防御)
     # Anthropic + Gemini 両方ダウンの時のみ発火する最終砦。
     # 通常時は呼ばれない (=コスト最小)。memory: feedback_ai_tutor_sonnet_gemini.md
-    if OPENAI_API_KEY:
+    # ⏱ 2026-12-30: 時間の枠 (_deadline_s) を使い切ったあとは OpenAI (1 モデル 180 秒) まで待たない (画面の側が先に切れている)
+    if OPENAI_API_KEY and not (_deadline_at is not None and _t.time() >= _deadline_at):
         try:
             log.warning(f"[AI failsafe] Anthropic+Gemini全滅、OpenAI Tier 5 にフォールバック (kind={kind})")
             data = _call_openai(body, kind=kind)
@@ -44380,6 +44388,21 @@ def ai_proxy(payload: AIProxyRequest, request: Request, authorization: Optional[
         # Sonnet 4.6 以下は "enabled" + budget_tokens 形式
         body["temperature"] = 1.0
         body["thinking"] = {"type": "enabled", "budget_tokens": min(int(payload.thinking_budget or 4000), 16000)}
+
+    # ⏱ 🆕 2026-12-30 塾長「直して本番に反映」: カリキュラム生成が何度やっても「AI に接続できませんでした」になっていた。
+    #   画面は budget 5000 で「考えて」と頼む → 新世代では effort=high に読み替わり、考える分だけで max_tokens (6000+8000) を
+    #   使い切って本文が空 → 降格を 2 回して 340 秒。Railway は 5 分データが流れない要求を切るので、できた答えも届かない。
+    #   → 考える深さを low にして本文の枠を広げ、降格込みの壁時計に上限を付ける (200 秒 + Gemini 45 秒 × 最大 2 回 = 290 秒 < 300 秒)。
+    if payload.kind == "curriculum":
+        body["output_config"] = {"effort": "low"}   # ★上の Opus 用の output_config (high) より先に読まれるので、ここで上書きする
+        body["max_tokens"] = max(max_tokens, 9000)
+        body["_deadline_s"] = 200
+        body["_timeout_cap_s"] = 45
+        body["_first_window"] = True
+    elif payload.kind in ("diagnostic", "problems") and not body.get("_deadline_s"):
+        # 同じ入口・同じ降格なので、こちらも 5 分で切られる前に必ず返す (200 秒 + Gemini 45 秒 × 最大 2 回)
+        body["_deadline_s"] = 200
+        body["_timeout_cap_s"] = 45
 
     # AI never-fail 原則: _call_anthropic_safe() 経由で 4 段降格 (Opus→Sonnet→Haiku→Gemini)。
     # 直叩きから _call_anthropic_safe() に移行 (memory: feedback_ai_never_fail.md)

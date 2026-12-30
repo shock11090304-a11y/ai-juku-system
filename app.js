@@ -1565,6 +1565,7 @@ async function callClaude(systemPrompt, userMessage, options = {}) {
       if (isJsonKind) return jsonSafeFallback(`backend ${res.status}`);
       // chat/diagnostic: backend エラーの詳細を取得して明確なエラー表示 (demo に絶対落とさない)
       let errDetail = '';
+      _meta.httpStatus = res.status;   // 下の「作成できませんでした」の文を、実際の理由に合わせるため
       try { const j = await res.json(); errDetail = j.detail || ''; } catch {}
       console.warn(`Backend AI proxy returned ${res.status}: ${errDetail}`);
       if (kind === 'chat') {
@@ -1617,6 +1618,7 @@ async function callClaude(systemPrompt, userMessage, options = {}) {
           : '⚠️ ただいま混み合っています。\n\n少し時間をおいてから、もう一度お試しください。';
       }
       console.warn('Backend AI proxy failed:', e);
+      _meta.sentButLost = true;   // 送ったあとで切れた (ログインや入力の問題とは限らない)
       if (isJsonKind) {
         if (inflightAbortControllers.get(abortKey) === controller) inflightAbortControllers.delete(abortKey);
         return jsonSafeFallback('backend exception');
@@ -1664,6 +1666,14 @@ async function callClaude(systemPrompt, userMessage, options = {}) {
       //   backend 例外) と同じく **練習問題のサンプル**を返す。
       if (isJsonKind) return jsonSafeFallback('no backend (logged in)');
       // ★先頭を ⚠️ にする。カリキュラム生成はこれを見て保存を止める (/^⚠️/ の保険)。
+      // ★2026-12-30: AI 側の失敗 (5xx) や途中で切れたときまで「通信環境とログイン状態をご確認」と出し、
+      //   生徒が自分の通信のせいだと思って何度も試していた。分かっている理由だけを言う。
+      if (kind === 'curriculum' && _meta.httpStatus >= 500) {
+        return '⚠️ AI の側で作成を終えられませんでした。\n\n入力した内容や、お使いの通信の問題ではありません。少し時間をおいて、もう一度お試しください。続くときは「メッセージ」から塾長に知らせてください。';
+      }
+      if (kind === 'curriculum' && _meta.sentButLost) {
+        return '⚠️ 通信が切れたため、作成した結果を受け取れませんでした。\n\n作成には数分かかることがあります。電波のよい所で、画面を開いたまま、もう一度お試しください。続くときは「メッセージ」から塾長に知らせてください。';
+      }
       return '⚠️ ただいま AI に接続できませんでした。\n\n通信環境とログイン状態をご確認のうえ、もう一度お試しください。';
     }
     _meta.usedDemo = true;   // ★作り話。保存・取込に回してはいけない (未ログインの体験画面のみ)
@@ -3814,7 +3824,55 @@ function _computeRequiredStudyHours(goal, level, targetDateStr) {
 // ==========================================================================
 // TAB: Curriculum
 // ==========================================================================
+// 🆕 2026-12-30: 待ち時間の目安と経過を出し、二度押しを防ぐ (押し直すと前の作成が中断されて最初からになる)。
+let _curriculumBusy = false;
 async function generateCurriculum() {
+  if (_curriculumBusy) return;
+  _curriculumBusy = true;
+  const btn = document.getElementById('generateCurriculumBtn');
+  const label = btn ? btn.textContent : '';
+  const wait = { timer: null, lock: null, limit: null, done: false };
+  if (btn) btn.disabled = true;
+  try {
+    await _generateCurriculumMain(function () {
+      const t0 = Date.now();
+      const tick = function () {
+        const s = Math.floor((Date.now() - t0) / 1000);
+        const el = document.getElementById('curriculumElapsed');
+        if (el) el.textContent = Math.floor(s / 60) + '分' + String(s % 60).padStart(2, '0') + '秒';
+      };
+      if (btn) btn.textContent = '⏳ 作成中…';
+      tick();
+      wait.timer = setInterval(tick, 1000);
+      // 答えも切断も来ないまま固まったときの備え (サーバは 5 分以内に必ず返す)
+      wait.limit = setTimeout(function () {
+        const c = inflightAbortControllers.get(CURRICULUM_ABORT_KEY);
+        if (c) { try { c.abort(); } catch (_) {} }
+      }, 310000);
+      // スマホの画面が自動で消えると通信が切れることがある → 作成中だけ消えないようにする (使えない端末では何もしない)
+      try {
+        if (navigator.wakeLock && navigator.wakeLock.request) {
+          navigator.wakeLock.request('screen').then(function (l) {
+            if (wait.done) { l.release().catch(function () {}); } else { wait.lock = l; }
+          }).catch(function () {});
+        }
+      } catch (_) {}
+    });
+  } catch (e) {
+    console.warn('generateCurriculum failed:', e);
+    const out = document.getElementById('curriculumResult');
+    if (out) out.innerHTML = '<p class="placeholder">⚠️ 今回は作成できませんでした。もう一度お試しください。</p>';
+  } finally {
+    wait.done = true;
+    if (wait.timer) clearInterval(wait.timer);
+    if (wait.limit) clearTimeout(wait.limit);
+    if (wait.lock) { try { wait.lock.release().catch(function () {}); } catch (_) {} }
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    _curriculumBusy = false;
+  }
+}
+
+async function _generateCurriculumMain(onStart) {
   const goal = document.getElementById('curriculumGoal').value.trim();
   const date = document.getElementById('targetDate').value;
   const level = document.getElementById('currentLevel').value.trim();
@@ -3856,7 +3914,8 @@ async function generateCurriculum() {
 
   const student = getCurrentStudent();
   const out = document.getElementById('curriculumResult');
-  out.innerHTML = '<p class="placeholder">🎯 カリキュラム生成中（教材DBを参照中）...</p>';
+  out.innerHTML = '<p class="placeholder">🎯 カリキュラムを作成しています。1〜4分ほどかかります。<br>画面を開いたままお待ちください（経過 <span id="curriculumElapsed">0分00秒</span>）</p>';
+  onStart();
 
   // 重点科目から使う教材DBを選定
   const subjectsList = (focus || '英語,数学,国語,理科,社会').split(/[,、]/).map(s => s.trim());
@@ -4103,6 +4162,12 @@ ${sapuriRule}`;
       out.insertBefore(_note, out.firstChild);
     } catch (_) {}
   } else {
+    if (window._lastAiStopReason === 'max_tokens' || window._lastAiStopReason === 'length') {
+      const _cut = document.createElement('p');
+      _cut.style.cssText = 'color:#fde68a;font-size:0.88rem;';
+      _cut.textContent = '⚠️ 長くなったため、最後の部分が途中で切れています。重点科目をしぼって作り直すと、最後まで表示されやすくなります。';
+      out.appendChild(_cut);
+    }
     window._lastCurriculumMarkdown = response;
     try { localStorage.setItem('ai_juku_last_curriculum', response); } catch {}
   }
@@ -6407,7 +6472,9 @@ async function _spDowApi(path, opts) {
   const token = (typeof localStorage !== 'undefined') ? (localStorage.getItem('ai_juku_session_token') || '') : '';
   if (!token) throw new Error('ログインが必要です (session token なし)');
   const headers = Object.assign({ 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' }, (opts && opts.headers) || {});
-  const r = await fetch(path, Object.assign({}, opts || {}, { headers }));
+  // 長い AI 生成だけは Vercel の中継 (120 秒で切れる) を通さず直接送る
+  const base = path === '/api/curricula/ai-generate' ? BACKEND_URL : '';
+  const r = await fetch(base + path, Object.assign({}, opts || {}, { headers }));
   if (!r.ok) {
     let detail = '';
     try { const j = await r.json(); detail = j.detail || j.error || ''; } catch (_) {}
@@ -6497,7 +6564,7 @@ async function spDowReplanSubmit() {
     return;
   }
   if (!confirm(`現在のカリキュラム (${curr.target_university}) を曜日別時間で再作成します。\n\n週合計: ${total} 分 / 1日平均: ${Math.round(total/7)} 分\n\n古いカリキュラムは archived になり、新しいカリキュラムが active になります。続行しますか?`)) return;
-  btn.disabled = true; btn.textContent = '🤖 AI 再生成中... (15-40秒)';
+  btn.disabled = true; btn.textContent = '🤖 AI 再生成中... (1〜4分)';
   if (msg) { msg.style.color = '#c4b5fd'; msg.textContent = '🤖 曜日別時間を考慮したカリキュラムを再生成中...'; }
   try {
     // 1. AI 再生成 (既存パラメータ + 新 weekly_minutes)

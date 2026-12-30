@@ -89,7 +89,7 @@ def main():
     check("写真/PDF は kind 'vision'", "kind: 'vision',  // Use Sonnet" in app or re.search(r"kind: 'vision',", app) is not None)
     check("答えの最後に「途中の式を自分でも確かめよう」と添える指示", "途中の式を自分でも確かめよう" in app)
     idx = open(os.path.join(REPO, "index.html"), encoding="utf-8").read()
-    check("index.html の app.js?v= を上げた", "app.js?v=20261210" in idx, re.findall(r"app\.js\?v=[^\"']+", idx))
+    check("index.html の app.js?v= を上げた", (re.search(r"app\.js\?v=(\d{8})", idx) or [0, "0"])[1] >= "20261210", re.findall(r"app\.js\?v=[^\"']+", idx))
 
     print("\n[4] サーバ (/api/ai/call・Anthropic は偽物)")
     from test_sapuri_lessons import load_main
