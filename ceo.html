@@ -14910,7 +14910,7 @@ https://trillion-ai-juku.com/ai-todai-share-image.html を開いてスクショ 
       list.forEach(function (c) {
         var o = document.createElement('option'); o.value = c.key;
         if (/^kk-/.test(c.key)) { o.textContent = '🏛 ' + c.name + '（購入 ' + c.active_members + ' 名）'; g2.appendChild(o); }
-        else { o.textContent = '📝 ' + c.name + '（配信 ' + (c.delivery || '日付未定') + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); }
+        else { o.textContent = '📝 ' + c.name + '（' + (/^kt-math/.test(c.key) ? '配信日なし・公開日は今日のまま・題は「1本目…」「2本目…」で始める' : '配信 ' + (c.delivery || '日付未定')) + '・購入 ' + c.active_members + ' 名）'; g.appendChild(o); }
       });
       if (g.children.length) sel.appendChild(g);
       if (g2.children.length) sel.appendChild(g2);

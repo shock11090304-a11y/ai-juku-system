@@ -11,6 +11,7 @@ in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネット
   E. お知らせ: 登録と同時の通知は買った人だけ・朝のまとめは 1 人 1 通で 2 回知らせない・「知らせない」で登録した動画は飛ばす
   F. 二重払いの確認画面・返金/視聴期間の終わりで入れない・管理 API は認証必須・年度ごとの取り消し
   G. 署名付き webhook (stripe 11.x の CI で実行)
+  M. 数学ⅡBC (2025年度・780 円): ほかの商品の値段・セットの差し引きに影響しない・動画と教材がそろうまで売らない・二重購入・視聴・メール
   H. 画面と表記: 月謝アプリの取込で除外・視聴ページ・CEO の選択肢・特商法の表記の金額
 """
 import base64
@@ -109,11 +110,11 @@ def main():
 
     # ---- A. 料金 ----
     P = mod._kt_plan
-    check("A1. 売るもの 6 (国語・英語R の 2026・2025 の 1 年分 4 と直前セット 2)・講座 12",
-          [k for k in mod.KT_PRODUCTS if k.startswith("kt-")] == ["kt-kokugo-2026", "kt-kokugo-2025", "kt-kokugo-set6", "kt-r-2026", "kt-r-2025", "kt-r-set6"]
-          and len([k for k in mod.KT_COURSES if k.startswith("kt-")]) == 12, list(mod.KT_PRODUCTS))
+    check("A1. 売るもの 7 (国語・英語R の 2026・2025 の 1 年分 4 と直前セット 2・数学ⅡBC 2025)・講座 13",
+          [k for k in mod.KT_PRODUCTS if k.startswith("kt-")] == ["kt-kokugo-2026", "kt-kokugo-2025", "kt-kokugo-set6", "kt-r-2026", "kt-r-2025", "kt-r-set6", "kt-math2bc-2025"]
+          and len([k for k in mod.KT_COURSES if k.startswith("kt-")]) == 13, list(mod.KT_PRODUCTS))
     check("A2. 1 年分は 1,980 円・直前セットは 8,800 円",
-          all(v["price"] == 1980 for k, v in mod.KT_PRODUCTS.items() if k.startswith("kt-") and not k.endswith("set6"))
+          all(v["price"] == 1980 for k, v in mod.KT_PRODUCTS.items() if k.startswith("kt-") and not k.endswith("set6") and "math" not in k)
           and all(v["price"] == 8800 for k, v in mod.KT_PRODUCTS.items() if k.endswith("set6")))
     check("A3. 直前セットは 2026〜2021 の 6 年度", mod.KT_PRODUCTS["kt-r-set6"]["keys"] == [f"kt-r-{y}" for y in (2026, 2025, 2024, 2023, 2022, 2021)])
     a4 = P(["kt-r-2025", "kt-kokugo-2026", "kt-r-2025"])
@@ -373,7 +374,7 @@ def main():
     adm = client.get("/api/admin/course/videos", headers=ADMIN).json()
     kc = {c["key"]: c["active_members"] for c in adm.get("kt_courses", [])}
     check("D10. CEO の一覧に過去問の講座と購入者数 (月額講座・冬期講習の欄は変えない)", kc.get("kt-r-2026") == 1 and kc.get("kt-r-2025") == 3
-          and kc.get("kt-kokugo-2025") == 0 and len([k for k in kc if k.startswith("kt-")]) == 12 and [c["key"] for c in adm["courses"]] == list(mod.COURSE_KEYS)
+          and kc.get("kt-kokugo-2025") == 0 and len([k for k in kc if k.startswith("kt-")]) == 13 and [c["key"] for c in adm["courses"]] == list(mod.COURSE_KEYS)
           and len(adm.get("winter_courses", [])) == len(mod.WINTER_ITEMS), kc)
     vnames = {v["title"]: v["course_name"] for v in adm["videos"]}
     check("D11. 動画の講座名は過去問の講座名", vnames.get("国語 2025 第1問") == "共通テスト過去問 国語 2025年度 本試験", vnames)
@@ -452,6 +453,84 @@ def main():
     set_today("2026-11-25")
     check("F12. 申込の締切 (KT_SALES_UNTIL 2028-01-31) を過ぎたら決済画面を作らない (410)",
           rc.status_code == 410 and "受付は終了" in rc.text and len(fake.created) == n_before, rc.status_code)
+
+    # ---- M. 数学ⅡBC 2025年度 (780 円・2026-12-31) ----
+    MK = "kt-math2bc-2025"
+    check("M1. 780 円・講座は 1 つだけ・数学の直前セットは無い", mod.KT_PRODUCTS[MK]["price"] == 780 and mod.KT_PRODUCTS[MK]["keys"] == [MK]
+          and not any("math" in k and mod._kt_is_set(k) for k in mod.KT_PRODUCTS) and not any("math" in x for k, v in mod.KT_PRODUCTS.items() if k != MK for x in v["keys"]))
+    check("M2. ほかの値段は変わらない (国公立の 1 年分 1,980・3 年セット 4,800/2,980・国語と英語R 1,980/8,800)",
+          mod.KT_PRICE_YEAR == 1980 and mod.KK_PRICE_YEAR == 1980 and mod.KT_PRICE_SET6 == 8800
+          and {k: v["price"] for k, v in mod.KT_PRODUCTS.items() if v["price"] not in (1980, 8800, 4800, 2980)} == {MK: 780})
+    pp = lambda parts, owned: [x["price"] for x in mod._kt_priced_parts(parts, owned)]
+    check("M3. セットの差し引きに数学は混ざらない", pp(["kt-r-set6", MK], {MK}) == [8800, 780] and pp(["kt-r-set6", MK], {"kt-r-2026", MK}) == [6820, 780]
+          and pp(["kt-kokugo-set6"], {MK}) == [8800] and pp(["kt-kokugo-set6"], {f"kt-kokugo-{y}" for y in (2026, 2025, 2024, 2023, 2022)} | {MK}) == [1980])
+    check("M4. セットと数学を一緒に選んでも数学は外れない", P(["kt-r-set6", "kt-kokugo-set6", MK])["total"] == 18380)
+    MB = "math@example.invalid"
+    n_before = len(fake.created)
+    m5 = post_form({"items": MK, "email": MB})
+    def row(title, yid, pub="2026-11-25", url="https://drive.google.com/drive/folders/x"):
+        conn = mod.db(); conn.cursor().execute("INSERT INTO course_videos (course_key, title, youtube_id, publish_date, is_published, material_url) VALUES (?, ?, ?, ?, 1, ?)", (MK, title, yid, pub, url)); conn.commit(); conn.close()
+    def wipe():
+        conn = mod.db(); conn.cursor().execute("DELETE FROM course_videos WHERE course_key = ?", (MK,)); conn.commit(); conn.close()
+    OKR = lambda: mod._kt_math_ready([MK])
+    row("1本目 必答", "mathBBBBBB1"); g1 = OKR()
+    row("1本目 必答（差し替え）", "mathBBBBBB2"); g2 = OKR()
+    row("2本目 選択", "mathBBBBBB3", pub="2026-11-26"); g3 = OKR()
+    set_today("2026-11-26"); g4 = OKR(); set_today("2026-11-25")
+    check("M5a. 教材つきの 1 本だけ・同じ回が 2 行・2 本目の公開日が明日 → まだ売らない。公開日が来たら売る", [g1, g2, g3, g4] == [False, False, False, True], [g1, g2, g3, g4])
+    wipe()
+    add(MK, "1本目 必答 第1〜3問", "mathAAAAAA1", "2026-11-25", notify=False)
+    m5b = post_form({"items": MK, "email": MB})
+    conn = mod.db(); conn.cursor().execute("INSERT INTO course_videos (course_key, title, youtube_id, publish_date, is_published) VALUES (?, ?, ?, ?, 1)", (MK, "2本目 選択 第4〜7問", "mathAAAAAA2", "2026-11-25")); conn.commit(); conn.close()
+    m5c = post_form({"items": MK, "email": MB})
+    check("M5. 動画 2 本と教材の URL がそろうまで売らない (0 本・1 本・教材なしの 2 本 → 503・決済画面を作らない)",
+          [x.status_code for x in (m5, m5b, m5c)] == [503] * 3 and "準備中" in m5.text and len(fake.created) == n_before, [x.status_code for x in (m5, m5b, m5c)])
+    _opv = mod._kt_published_videos
+    def _boom(*a, **k): raise RuntimeError("db down")
+    mod._kt_published_videos = _boom
+    m5d, m5e = post_form({"items": MK, "email": "db@example.invalid"}), post_form({"items": "kt-r-2026", "email": "db@example.invalid"})
+    mod._kt_published_videos = _opv
+    check("M5c. 準備の確認が DB の失敗で落ちたら数学は売らない・英語R は買える", (m5d.status_code, m5e.status_code) == (503, 303), (m5d.status_code, m5e.status_code))
+    check("M5b. 数学が準備中でも国語・英語R は買える", post_form({"items": "kt-r-2026", "email": "r-only@example.invalid"}).status_code == 303)
+    conn = mod.db(); conn.cursor().execute("UPDATE course_videos SET material_url = 'https://drive.google.com/drive/folders/x' WHERE course_key = ?", (MK,)); conn.commit(); conn.close()
+    m6 = post_form({"items": MK, "email": MB, "app_id": "KT-math1"})
+    li = fake.created[-1]
+    check("M6. そろったら 780 円の決済画面 (明細 1 行・合計・名前)", m6.status_code == 303 and [x["price_data"]["unit_amount"] for x in li["line_items"]] == [780]
+          and li["metadata"]["total"] == "780" and li["metadata"]["items"] == MK
+          and li["line_items"][0]["price_data"]["product_data"]["name"] == "共通テスト過去問 解説動画 数学ⅡBC 2025年度（1年分）", li)
+    check("M7. 国公立の入口では買えない・売っていない年度は断る", client.post("/api/kk/checkout", content=f"items={MK}&email=a%40example.invalid", follow_redirects=False).status_code in (400, 503)
+          and post_form({"items": "kt-math2bc-2024", "email": "z@example.invalid"}).status_code == 400 and post_form({"items": "kt-math2bc-set6", "email": "z@example.invalid"}).status_code == 400)
+    MAILS.clear()
+    mod._kt_webhook_record({"id": "cs_live_math", "payment_status": "paid", "amount_total": 780, "livemode": True, "customer_details": {"email": MB, "name": "数学 花子"},
+                            "metadata": {"system": "juku-payment-kakomon", "items": MK, "total": "780"}})
+    mb = MAILS[0]["body"] if MAILS else ""
+    check("M8. 案内メール: 780円・2本すぐ見られる・PDF の案内。「準備ができしだい」「配信した日の朝」は出ない", len(MAILS) == 1 and "780円" in mb and "（2本）" in mb
+          and "・共通テスト過去問 数学ⅡBC 2025年度 本試験\n" in mb and "数学の問題編・解答解説編の PDF" in mb and "準備ができしだい" not in mb and "配信した日の朝" not in mb, mb)
+    n_before = len(fake.created)
+    m9 = post_form({"items": MK, "email": MB})
+    m9b = post_form({"items": MK, "email": MB, "confirm_dup": "1"})
+    check("M9. もう一度買おうとしたら確認画面・「このまま進む」なら 780 円", m9.status_code != 303 and "数学ⅡBC 2025年度" in m9.text and "confirm_dup" in m9.text
+          and m9b.status_code == 303 and len(fake.created) == n_before + 1 and fake.created[-1]["line_items"][0]["price_data"]["unit_amount"] == 780, m9.status_code)
+    post_form({"items": "kt-kokugo-set6", "email": MB})
+    check("M10. 数学だけ持つ人の国語セットは 8,800 円のまま", fake.created[-1]["metadata"]["total"] == "8800")
+    mt = client.post("/api/course/login/verify", json={"token": [l for l in mb.splitlines() if "course-videos.html?t=" in l][0].split("?t=", 1)[1].strip()})
+    me = client.get("/api/course/me", headers={"Authorization": "Bearer " + mt.json()["token"]}).json()
+    mj = json.dumps(me, ensure_ascii=False)
+    check("M11. 視聴ページ: 数学 2 本と教材だけが見える", "mathAAAAAA1" in mj and "mathAAAAAA2" in mj and mj.count("drive.google.com/drive/folders/x") == 2
+          and [k["key"] for k in me["kt"]] == [MK], mj[:400])
+    # 数学＋配信済みの国語 → 「まだの年度は」を出さない。数学＋英語R セット → 出す
+    row_k = mod.db(); row_k.cursor().execute("INSERT INTO course_videos (course_key, title, youtube_id, publish_date, is_published) VALUES ('kt-kokugo-2026', 'M用', 'mathCCCCCC1', '2026-11-25', 1)"); row_k.commit(); row_k.close()
+    def rec(sid, items, em):
+        MAILS.clear(); mod._kt_webhook_record({"id": sid, "payment_status": "paid", "amount_total": 1, "livemode": True, "customer_details": {"email": em}, "metadata": {"system": "juku-payment-kakomon", "items": items}})
+        return "\n".join(m["body"] for m in MAILS if m["to"] == em), [m for m in MAILS if m["to"] == mod.COURSE_CONTACT_EMAIL]
+    w1, a1 = rec("cs_live_m2", f"kt-kokugo-2026,{MK}", "m2@example.invalid"); w2, a2 = rec("cs_live_m3", f"kt-r-set6,{MK}", "m3@example.invalid")
+    check("M13. 「まだの年度は…」は待つ年度があるときだけ (数学＋国語2026 は出さない・数学＋英語R セットは出す)", "まだの年度は" not in w1 and "まだの年度は" in w2 and not a1 and not a2, (w1, a1))
+    conn = mod.db(); conn.cursor().execute("UPDATE course_videos SET is_published = 0 WHERE youtube_id = 'mathAAAAAA2'"); conn.commit(); conn.close()
+    w3, a3 = rec("cs_live_m4", MK, "m4@example.invalid")
+    check("M14. 決済画面を開いた後に動画を外していたら、本人にそう書き、塾長に知らせる", "いまご覧いただけないものがあります" in w3 and len(a3) == 1, (w3, a3))
+    nm = mod._kt_notice_mail({"email": "x@example.invalid", "name": ""}, [{"course_key": MK, "title": "1本目"}])[1]
+    check("M15. 朝のお知らせにも数学の PDF の案内", "数学の問題編・解答解説編の PDF" in nm)
+    conn = mod.db(); cc = conn.cursor(); cc.execute("DELETE FROM kt_purchases WHERE session_id IN ('cs_live_math', 'cs_live_m2', 'cs_live_m3', 'cs_live_m4')"); cc.execute("DELETE FROM course_videos WHERE course_key = ? OR youtube_id = 'mathCCCCCC1'", (MK,)); conn.commit(); conn.close()
 
     # ---- H. 画面と表記 ----
     app_js = read("payment/app.js")

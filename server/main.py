@@ -64633,6 +64633,16 @@ KT_YEARS = [2026, 2025, 2024, 2023, 2022, 2021]
 KT_ON_SALE_YEARS = (2026, 2025)   # 1 年分をバラで売る年度 (第2弾の年度は配信のときに足す)
 KT_PRICE_YEAR = 1980
 KT_PRICE_SET6 = 8800
+# 🧮 数学 (2026-12-31 塾長「販売する・780 円」)。1 年分だけを売る (6 年分の直前セットは作らない)。
+#   ★料金は国語・英語R の KT_PRICE_YEAR と別に持つ (KT_PRICE_YEAR は国公立の 1 年分・セットの差し引きとも共用なので、数学のために変えない)。
+#   ★年度を足すときは KT_MATH_YEARS に 1 行足す (年度 → 科目名・動画の本数。科目名は年度で変わる: 2024 年度以前は旧課程の「数学Ⅱ・B」)。
+#     ほかに直す所: 申込ページの生成元 (build_kakomon_form.py の MATH)・legal.html・academy.html・materials.html の「2025年度」・試験 (test_kt_kakomon_course.py)。
+#     この行は 1 行のまま書く (申込ページの生成元が照合で読む)。
+#   動画が全部公開されて教材の URL も入るまでは、入口が売らない (_kt_math_ready)。配信日は無い (delivery=None・買ってすぐ見られる)。
+#   ★動画の題は「1本目 …」「2本目 …」で始める (どの回がそろったかを題で見る。同じ回が 2 行あっても 1 本と数える)。
+KT_MATH_SUBJECT = "math2bc"
+KT_PRICE_MATH_YEAR = 780
+KT_MATH_YEARS = {2025: {"name": "数学ⅡBC", "videos": 2}}
 # 視聴できる講座 (course_key) → {name, subject, year, delivery}
 KT_COURSES = {}
 for _subj, _sname in KT_SUBJECTS.items():
@@ -64647,6 +64657,10 @@ for _subj, _sname in KT_SUBJECTS.items():
                                            "keys": [f"kt-{_subj}-{_y}"], "subject": _subj}
     KT_PRODUCTS[f"kt-{_subj}-set6"] = {"name": f"{_sname} 直前セット（2026〜2021年度の6年分）", "price": KT_PRICE_SET6,
                                        "keys": [f"kt-{_subj}-{_y}" for _y in KT_YEARS], "subject": _subj}
+for _y, _m in KT_MATH_YEARS.items():
+    _k = f"kt-{KT_MATH_SUBJECT}-{_y}"
+    KT_COURSES[_k] = {"name": f"共通テスト過去問 {_m['name']} {_y}年度 本試験", "subject": KT_MATH_SUBJECT, "year": _y, "delivery": None}
+    KT_PRODUCTS[_k] = {"name": f"{_m['name']} {_y}年度（1年分）", "price": KT_PRICE_MATH_YEAR, "keys": [_k], "subject": KT_MATH_SUBJECT}
 
 # --------------------------------------------------------------------------
 # 🏛 国公立大学 過去問 解説動画 (2026-11-28 塾長の選択式「共通テスト過去問と同じ仕組みに足す」)
@@ -64864,6 +64878,26 @@ def _refund_fail_alert(label: str, event_id, charge: dict, err: Exception):
         log.warning(f"[stripe] refund fail alert failed: {type(e).__name__}")
 
 
+def _kt_is_math(key: str) -> bool:
+    return str(key or "").startswith(f"kt-{KT_MATH_SUBJECT}-")
+
+
+_KT_MATH_PART_RE = re.compile(r"([1-9])\s*本目")
+
+
+def _kt_math_ready(skus, today: Optional[str] = None) -> bool:
+    """数学の商品は、その年度の動画が全部公開されて教材 (PDF) の URL も入っているときだけ売る (「お支払い後すぐ見られる」と書いて売るため)。"""
+    keys = [k for p in skus if _kt_is_math(p) for k in KT_PRODUCTS[p]["keys"]]
+    if not keys:
+        return True
+    have = {}
+    for v in _kt_published_videos(keys, today):
+        m = _KT_MATH_PART_RE.search(str(v.get("title") or ""))
+        if m and (v.get("youtube_id") or "").strip() and (v.get("material_url") or "").strip():
+            have.setdefault(v["course_key"], set()).add(int(m.group(1)))
+    return all(set(range(1, KT_MATH_YEARS[KT_COURSES[k]["year"]]["videos"] + 1)) <= have.get(k, set()) for k in keys)
+
+
 def _kt_is_set(sku: str) -> bool:
     return sku.endswith("-set6") or sku.endswith("-set3")
 
@@ -65045,6 +65079,13 @@ def _kt_checkout_impl(request: Request, body: bytes, family: str):
         app_id = ""
     if _winter_today() > KT_SALES_UNTIL:
         return _err(f"{_kt_tag_for([family + '-'])}の解説動画のお申し込みの受付は終了しました。", 410)
+    try:
+        math_ready = _kt_math_ready(plan["parts"])
+    except Exception:
+        return _err("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
+    if not math_ready:
+        return _err("数学の解説動画は準備中のため、まだお申し込みを受け付けていません。", 503,
+                    next_step="お手数ですが、申込ページに戻って数学の講座の選択を外すか、公式 LINE またはメールでお問い合わせください。")
     owned = set(_kt_keys_for_email(email))
     # 二重払いの歯止め: 中身がすべて支払い済みの商品が含まれていたら、一度確かめてもらう (「このまま進む」で confirm_dup=1)
     if _f("confirm_dup") != "1":
@@ -65089,7 +65130,7 @@ def _kt_checkout_impl(request: Request, body: bytes, family: str):
 def _kt_keys_text(keys: list) -> str:
     # 🏛 国公立 (delivery=None) は配信日が無い (公開済みの回から見られる)
     return "".join(f"・{KT_COURSES[k]['name']}" + (f"（配信 {_winter_fmt_date(KT_COURSES[k]['delivery'])}〜）" if KT_COURSES[k]["delivery"]
-                                                   else ("（準備ができしだい配信）" if _kt_family(k) == "kt" else "")) + "\n"
+                                                   else ("（準備ができしだい配信）" if _kt_family(k) == "kt" and not _kt_is_math(k) else "")) + "\n"
                    for k in keys if k in KT_COURSES)
 
 
@@ -65212,8 +65253,10 @@ def _kt_webhook_record(session: dict) -> bool:
                              "公開した回から視聴ページで見られるようになります。新しく公開した回は、翌朝8時ごろにまとめてメールでお知らせします。")
                 lines.append("問題冊子・解答用紙の PDF は、公開した各動画の「📄 教材（PDF）」から開けます。")
         elif ready:
+            # 🧮 数学を含む注文で、どの講座にも公開済みの動画があるときは「まだの年度は…」を書かない (待つ年度が無い)
+            _no_wait = any(_kt_is_math(k) for k in keys) and set(keys) <= {v["course_key"] for v in ready}
             lines.append(f"すでに配信している動画（{len(ready)}本）は、下のリンクから視聴ページを開くとすぐにご覧いただけます。"
-                         "まだの年度は、配信した日の朝にメールでお知らせします。")
+                         + ("" if _no_wait else "まだの年度は、配信した日の朝にメールでお知らせします。"))
         else:
             lines.append("動画は配信した日から視聴ページに並びます。配信した日の朝にメールでお知らせします。")
         if _lb != KK_LABEL and any(_kt_family(k) == "kk" for k in keys):
@@ -65221,6 +65264,17 @@ def _kt_webhook_record(session: dict) -> bool:
             if _kk_ready_count(_kk_keys, ready) < sum(len(KK_EPISODES.get(k, [])) for k in _kk_keys):   # 共通テストと一緒に買った人
                 lines.append(f"国公立大学の過去問の動画は、配信日を待たずに公開した回から順にご覧いただけます（すべての回がそろう目安は{_kk_fmt_all_by()}）。")
             lines.append("国公立大学の過去問の問題冊子・解答用紙の PDF は、公開した各動画の「📄 教材（PDF）」から開けます。")
+        if any(_kt_is_math(k) for k in keys):
+            if not _kt_math_ready(parts):   # 決済画面を開いた後に動画を外した等 (まれ)。約束どおり見られないので塾長に知らせる
+                lines.append("数学の動画に、いまご覧いただけないものがあります。確認して、あらためてご連絡します。")
+                try:
+                    _course_send_email(COURSE_CONTACT_EMAIL, "[共通テスト過去問] ★数学の動画か教材がそろっていません",
+                                       "数学の解説動画の支払いを記録しましたが、公開中の動画（1本目・2本目）か教材の URL がそろっていないため、購入者は全部を見られません。\n\n"
+                                       f"購入者のメール: {email}\n講座: {'・'.join(_course_key_name(k) for k in keys)}\nStripe の決済: {(session or {}).get('id')}\n\n"
+                                       "CEO ダッシュボードの講座動画で、数学の動画が公開になっているか、教材 (PDF) の URL が入っているかを確かめてください。")
+                except Exception as e:
+                    log.warning(f"[kt] math owner alert failed: {type(e).__name__}")
+            lines.append("数学の問題編・解答解説編の PDF は、各動画の「📄 教材（PDF）」から開けます。")
         lines.append(f"視聴は {_kt_fmt_until()} までです。")
         res = _course_send_login_link(member, intro="\n".join(lines),
                                       subject=f"【トリリオン英語塾】{_lb} お支払いの確認と視聴ページのご案内")
@@ -65347,6 +65401,8 @@ def _kt_notice_mail(member: dict, videos: list) -> tuple:
                f"一度ログインすると、同じブラウザでは 30 日間そのまま開けます）\n")
     _pdf = ("各動画の「📄 教材（PDF）」から、問題冊子・解答用紙の PDF を開けます。\n"
             if any(_kt_family(v["course_key"]) == "kk" for v in videos) else "")
+    if any(_kt_is_math(v["course_key"]) for v in videos):
+        _pdf += "数学の問題編・解答解説編の PDF は、各動画の「📄 教材（PDF）」から開けます。\n"
     body = (f"{greeting}\n\nトリリオン英語塾です。\n{_lb}の動画を{_verb}しました。\n\n■ 今回の動画\n{listing}\n" + how + _pdf +
             f"視聴は {_kt_fmt_until()} までです。\n\n"
             f"ご不明な点は 公式 LINE（{COURSE_LINE_URL}）またはメール（{COURSE_CONTACT_EMAIL}）までご連絡ください。\n\n"
