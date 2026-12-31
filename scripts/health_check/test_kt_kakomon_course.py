@@ -518,6 +518,9 @@ def main():
     mj = json.dumps(me, ensure_ascii=False)
     check("M11. 視聴ページ: 数学 2 本と教材だけが見える", "mathAAAAAA1" in mj and "mathAAAAAA2" in mj and mj.count("drive.google.com/drive/folders/x") == 2
           and [k["key"] for k in me["kt"]] == [MK], mj[:400])
+    check("M12. 特商法・塾HP・教材ページの金額と、数学のセットに読めない書き方", all(f"{mod.KT_PRICE_MATH_YEAR}円" in x or "<dd>780円</dd>" in x for x in
+          (read("legal.html").split('id="tokusho-kakomon"', 1)[1].split("</section>", 1)[0], read("academy.html").split('id="kakomon-kyotsu"', 1)[1].split("</section>", 1)[0], read("materials.html")))
+          and "直前セットに数学は含みません" in read("legal.html") and "6年分・科目ごと" not in read("academy.html") + read("materials.html"))
     # 数学＋配信済みの国語 → 「まだの年度は」を出さない。数学＋英語R セット → 出す
     row_k = mod.db(); row_k.cursor().execute("INSERT INTO course_videos (course_key, title, youtube_id, publish_date, is_published) VALUES ('kt-kokugo-2026', 'M用', 'mathCCCCCC1', '2026-11-25', 1)"); row_k.commit(); row_k.close()
     def rec(sid, items, em):
