@@ -64635,14 +64635,14 @@ KT_PRICE_YEAR = 1980
 KT_PRICE_SET6 = 8800
 # 🧮 数学 (2026-12-31 塾長「販売する・780 円」)。1 年分だけを売る (6 年分の直前セットは作らない)。
 #   ★料金は国語・英語R の KT_PRICE_YEAR と別に持つ (KT_PRICE_YEAR は国公立の 1 年分・セットの差し引きとも共用なので、数学のために変えない)。
-#   ★年度を足すときは KT_MATH_YEARS に 1 行足す (年度 → 科目名・動画の本数。科目名は年度で変わる: 2024 年度以前は旧課程の「数学Ⅱ・B」)。
+#   ★年度を足すときは KT_MATH_YEARS に 1 行足す (年度 → 科目名・動画の本数。科目名は年度で変わる: 2024 年度以前は旧課程・60 分の「数学Ⅱ・B」。申込・決済・メール・視聴ページのどこでも見分けられるよう、名前に「旧課程」を入れる)。
 #     ほかに直す所: 申込ページの生成元 (build_kakomon_form.py の MATH)・legal.html・academy.html・materials.html の「2025年度」・試験 (test_kt_kakomon_course.py)。
 #     この行は 1 行のまま書く (申込ページの生成元が照合で読む)。
 #   動画が全部公開されて教材の URL も入るまでは、入口が売らない (_kt_math_ready)。配信日は無い (delivery=None・買ってすぐ見られる)。
 #   ★動画の題は「1本目 …」「2本目 …」で始める (どの回がそろったかを題で見る。同じ回が 2 行あっても 1 本と数える)。
 KT_MATH_SUBJECT = "math2bc"
 KT_PRICE_MATH_YEAR = 780
-KT_MATH_YEARS = {2025: {"name": "数学ⅡBC", "videos": 2}}
+KT_MATH_YEARS = {2025: {"name": "数学ⅡBC", "videos": 2}, 2024: {"name": "旧課程 数学Ⅱ・B", "videos": 2}}
 # 視聴できる講座 (course_key) → {name, subject, year, delivery}
 KT_COURSES = {}
 for _subj, _sname in KT_SUBJECTS.items():
@@ -64885,17 +64885,21 @@ def _kt_is_math(key: str) -> bool:
 _KT_MATH_PART_RE = re.compile(r"([1-9])\s*本目")
 
 
-def _kt_math_ready(skus, today: Optional[str] = None) -> bool:
-    """数学の商品は、その年度の動画が全部公開されて教材 (PDF) の URL も入っているときだけ売る (「お支払い後すぐ見られる」と書いて売るため)。"""
+def _kt_math_waiting(skus, today: Optional[str] = None) -> list:
+    """まだ売れない数学の年度 (course_key)。数学の商品は、その年度の動画が全部公開されて教材 (PDF) の URL も入っているときだけ売る (「お支払い後すぐ見られる」と書いて売るため)。"""
     keys = [k for p in skus if _kt_is_math(p) for k in KT_PRODUCTS[p]["keys"]]
     if not keys:
-        return True
+        return []
     have = {}
     for v in _kt_published_videos(keys, today):
         m = _KT_MATH_PART_RE.search(str(v.get("title") or ""))
         if m and (v.get("youtube_id") or "").strip() and (v.get("material_url") or "").strip():
             have.setdefault(v["course_key"], set()).add(int(m.group(1)))
-    return all(set(range(1, KT_MATH_YEARS[KT_COURSES[k]["year"]]["videos"] + 1)) <= have.get(k, set()) for k in keys)
+    return [k for k in keys if not set(range(1, KT_MATH_YEARS[KT_COURSES[k]["year"]]["videos"] + 1)) <= have.get(k, set())]
+
+
+def _kt_math_ready(skus, today: Optional[str] = None) -> bool:
+    return not _kt_math_waiting(skus, today)
 
 
 def _kt_is_set(sku: str) -> bool:
@@ -65080,12 +65084,13 @@ def _kt_checkout_impl(request: Request, body: bytes, family: str):
     if _winter_today() > KT_SALES_UNTIL:
         return _err(f"{_kt_tag_for([family + '-'])}の解説動画のお申し込みの受付は終了しました。", 410)
     try:
-        math_ready = _kt_math_ready(plan["parts"])
+        math_wait = _kt_math_waiting(plan["parts"])
     except Exception:
         return _err("ただいまお手続きを受け付けられません。少し時間をおいて、もう一度お試しください。", 503)
-    if not math_ready:
-        return _err("数学の解説動画は準備中のため、まだお申し込みを受け付けていません。", 503,
-                    next_step="お手数ですが、申込ページに戻って数学の講座の選択を外すか、公式 LINE またはメールでお問い合わせください。")
+    if math_wait:
+        _wn = "・".join(KT_PRODUCTS[k]["name"] for k in math_wait)
+        return _err(f"「{_wn}」の解説動画は準備中のため、まだお申し込みを受け付けていません。", 503,
+                    next_step="お手数ですが、申込ページに戻ってこの講座の選択を外すか、公式 LINE またはメールでお問い合わせください。")
     owned = set(_kt_keys_for_email(email))
     # 二重払いの歯止め: 中身がすべて支払い済みの商品が含まれていたら、一度確かめてもらう (「このまま進む」で confirm_dup=1)
     if _f("confirm_dup") != "1":

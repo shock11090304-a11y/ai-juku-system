@@ -12,6 +12,7 @@ in-process・一時 SQLite。Stripe は偽物、メールは記録器 (ネット
   F. 二重払いの確認画面・返金/視聴期間の終わりで入れない・管理 API は認証必須・年度ごとの取り消し
   G. 署名付き webhook (stripe 11.x の CI で実行)
   M. 数学ⅡBC (2025年度・780 円): ほかの商品の値段・セットの差し引きに影響しない・動画と教材がそろうまで売らない・二重購入・視聴・メール
+  N. 旧課程 数学Ⅱ・B 2024年度 (780 円): 2025年度と混ざらない (名前・準備の確認・視聴・二重払い)・売る年度がページに載っている
   H. 画面と表記: 月謝アプリの取込で除外・視聴ページ・CEO の選択肢・特商法の表記の金額
 """
 import base64
@@ -110,9 +111,9 @@ def main():
 
     # ---- A. 料金 ----
     P = mod._kt_plan
-    check("A1. 売るもの 7 (国語・英語R の 2026・2025 の 1 年分 4 と直前セット 2・数学ⅡBC 2025)・講座 13",
-          [k for k in mod.KT_PRODUCTS if k.startswith("kt-")] == ["kt-kokugo-2026", "kt-kokugo-2025", "kt-kokugo-set6", "kt-r-2026", "kt-r-2025", "kt-r-set6", "kt-math2bc-2025"]
-          and len([k for k in mod.KT_COURSES if k.startswith("kt-")]) == 13, list(mod.KT_PRODUCTS))
+    check("A1. 売るもの 8 (国語・英語R の 2026・2025 の 1 年分 4 と直前セット 2・数学 2025・2024)・講座 14",
+          [k for k in mod.KT_PRODUCTS if k.startswith("kt-")] == ["kt-kokugo-2026", "kt-kokugo-2025", "kt-kokugo-set6", "kt-r-2026", "kt-r-2025", "kt-r-set6", "kt-math2bc-2025", "kt-math2bc-2024"]
+          and len([k for k in mod.KT_COURSES if k.startswith("kt-")]) == 14, list(mod.KT_PRODUCTS))
     check("A2. 1 年分は 1,980 円・直前セットは 8,800 円",
           all(v["price"] == 1980 for k, v in mod.KT_PRODUCTS.items() if k.startswith("kt-") and not k.endswith("set6") and "math" not in k)
           and all(v["price"] == 8800 for k, v in mod.KT_PRODUCTS.items() if k.endswith("set6")))
@@ -374,7 +375,7 @@ def main():
     adm = client.get("/api/admin/course/videos", headers=ADMIN).json()
     kc = {c["key"]: c["active_members"] for c in adm.get("kt_courses", [])}
     check("D10. CEO の一覧に過去問の講座と購入者数 (月額講座・冬期講習の欄は変えない)", kc.get("kt-r-2026") == 1 and kc.get("kt-r-2025") == 3
-          and kc.get("kt-kokugo-2025") == 0 and len([k for k in kc if k.startswith("kt-")]) == 13 and [c["key"] for c in adm["courses"]] == list(mod.COURSE_KEYS)
+          and kc.get("kt-kokugo-2025") == 0 and len([k for k in kc if k.startswith("kt-")]) == 14 and [c["key"] for c in adm["courses"]] == list(mod.COURSE_KEYS)
           and len(adm.get("winter_courses", [])) == len(mod.WINTER_ITEMS), kc)
     vnames = {v["title"]: v["course_name"] for v in adm["videos"]}
     check("D11. 動画の講座名は過去問の講座名", vnames.get("国語 2025 第1問") == "共通テスト過去問 国語 2025年度 本試験", vnames)
@@ -456,11 +457,11 @@ def main():
 
     # ---- M. 数学ⅡBC 2025年度 (780 円・2026-12-31) ----
     MK = "kt-math2bc-2025"
-    check("M1. 780 円・講座は 1 つだけ・数学の直前セットは無い", mod.KT_PRODUCTS[MK]["price"] == 780 and mod.KT_PRODUCTS[MK]["keys"] == [MK]
-          and not any("math" in k and mod._kt_is_set(k) for k in mod.KT_PRODUCTS) and not any("math" in x for k, v in mod.KT_PRODUCTS.items() if k != MK for x in v["keys"]))
+    check("M1. 780 円・講座はその年度の 1 つだけ・数学の直前セットは無い", mod.KT_PRODUCTS[MK]["price"] == 780 and mod.KT_PRODUCTS[MK]["keys"] == [MK]
+          and not any("math" in k and mod._kt_is_set(k) for k in mod.KT_PRODUCTS) and not any("math" in x for k, v in mod.KT_PRODUCTS.items() if not mod._kt_is_math(k) for x in v["keys"]))
     check("M2. ほかの値段は変わらない (国公立の 1 年分 1,980・3 年セット 4,800/2,980・国語と英語R 1,980/8,800)",
           mod.KT_PRICE_YEAR == 1980 and mod.KK_PRICE_YEAR == 1980 and mod.KT_PRICE_SET6 == 8800
-          and {k: v["price"] for k, v in mod.KT_PRODUCTS.items() if v["price"] not in (1980, 8800, 4800, 2980)} == {MK: 780})
+          and {k: v["price"] for k, v in mod.KT_PRODUCTS.items() if v["price"] not in (1980, 8800, 4800, 2980)} == {MK: 780, "kt-math2bc-2024": 780})
     pp = lambda parts, owned: [x["price"] for x in mod._kt_priced_parts(parts, owned)]
     check("M3. セットの差し引きに数学は混ざらない", pp(["kt-r-set6", MK], {MK}) == [8800, 780] and pp(["kt-r-set6", MK], {"kt-r-2026", MK}) == [6820, 780]
           and pp(["kt-kokugo-set6"], {MK}) == [8800] and pp(["kt-kokugo-set6"], {f"kt-kokugo-{y}" for y in (2026, 2025, 2024, 2023, 2022)} | {MK}) == [1980])
@@ -499,7 +500,7 @@ def main():
           and li["metadata"]["total"] == "780" and li["metadata"]["items"] == MK
           and li["line_items"][0]["price_data"]["product_data"]["name"] == "共通テスト過去問 解説動画 数学ⅡBC 2025年度（1年分）", li)
     check("M7. 国公立の入口では買えない・売っていない年度は断る", client.post("/api/kk/checkout", content=f"items={MK}&email=a%40example.invalid", follow_redirects=False).status_code in (400, 503)
-          and post_form({"items": "kt-math2bc-2024", "email": "z@example.invalid"}).status_code == 400 and post_form({"items": "kt-math2bc-set6", "email": "z@example.invalid"}).status_code == 400)
+          and post_form({"items": "kt-math2bc-2023", "email": "z@example.invalid"}).status_code == 400 and post_form({"items": "kt-math2bc-set6", "email": "z@example.invalid"}).status_code == 400)
     MAILS.clear()
     mod._kt_webhook_record({"id": "cs_live_math", "payment_status": "paid", "amount_total": 780, "livemode": True, "customer_details": {"email": MB, "name": "数学 花子"},
                             "metadata": {"system": "juku-payment-kakomon", "items": MK, "total": "780"}})
@@ -535,6 +536,39 @@ def main():
     check("M15. 朝のお知らせにも数学の PDF の案内", "数学の問題編・解答解説編の PDF" in nm)
     conn = mod.db(); cc = conn.cursor(); cc.execute("DELETE FROM kt_purchases WHERE session_id IN ('cs_live_math', 'cs_live_m2', 'cs_live_m3', 'cs_live_m4')"); cc.execute("DELETE FROM course_videos WHERE course_key = ? OR youtube_id = 'mathCCCCCC1'", (MK,)); conn.commit(); conn.close()
 
+    # ---- N. 旧課程 数学Ⅱ・B 2024年度 (780 円・2027-01) ----
+    OK_ = "kt-math2bc-2024"; on = mod.KT_PRODUCTS[OK_]["name"]
+    def put(key, tag):
+        conn = mod.db(); cc = conn.cursor()
+        for n, t in ((1, "1本目 必答"), (2, "2本目 選択")):
+            cc.execute("INSERT INTO course_videos (course_key, title, youtube_id, publish_date, is_published, material_url) VALUES (?, ?, ?, '2026-11-25', 1, ?)", (key, t, f"{tag}{n}", f"https://drive.google.com/drive/folders/{tag}"))
+        conn.commit(); conn.close()
+    check("N1. 780 円・名前に旧課程と 2024年度・2025年度の名前には旧課程が無い", mod.KT_PRODUCTS[OK_]["price"] == 780 and on == "旧課程 数学Ⅱ・B 2024年度（1年分）" and mod.KT_PRODUCTS[OK_]["keys"] == [OK_]
+          and "旧課程" in mod.KT_COURSES[OK_]["name"] and "旧課程" not in mod.KT_PRODUCTS[MK]["name"] + mod.KT_COURSES[MK]["name"])
+    put(MK, "mathN25AAA"); n_before = len(fake.created)
+    n2 = [post_form({"items": x, "email": "n@example.invalid"}) for x in (OK_, f"{MK},{OK_}", MK)]
+    check("N2. 2025 だけそろっているとき: 2024 と、2つ一緒は売らない (どの年度が準備中かを書く)・2025 は買える", [x.status_code for x in n2] == [503, 503, 303] and len(fake.created) == n_before + 1
+          and all(on in x.text and "数学ⅡBC 2025年度" not in x.text for x in n2[:2]), [x.status_code for x in n2])
+    put(OK_, "mathN24AAA")
+    n3 = post_form({"items": f"{MK},{OK_}", "email": "n@example.invalid"}); li = fake.created[-1]
+    check("N3. 2 年度を一緒に買うと 1,560 円・明細 2 行に年度と科目名", n3.status_code == 303 and li["metadata"]["total"] == "1560" and [x["price_data"]["unit_amount"] for x in li["line_items"]] == [780, 780]
+          and [x["price_data"]["product_data"]["name"] for x in li["line_items"]] == ["共通テスト過去問 解説動画 数学ⅡBC 2025年度（1年分）", "共通テスト過去問 解説動画 " + on], li)
+    w4, a4_ = rec("cs_live_n1", OK_, "n1@example.invalid")
+    check("N4. 2024 の案内メール: 旧課程の名前・2 本・PDF・「準備ができしだい」「まだの年度は」なし・塾長への警告なし", "・共通テスト過去問 旧課程 数学Ⅱ・B 2024年度 本試験\n" in w4 and "（2本）" in w4 and "数学の問題編・解答解説編の PDF" in w4
+          and "準備ができしだい" not in w4 and "まだの年度は" not in w4 and "2025年度" not in w4 and not a4_, (w4, a4_))
+    nt = client.post("/api/course/login/verify", json={"token": [l for l in w4.splitlines() if "course-videos.html?t=" in l][0].split("?t=", 1)[1].strip()})
+    nj = json.dumps(client.get("/api/course/me", headers={"Authorization": "Bearer " + nt.json()["token"]}).json(), ensure_ascii=False)
+    check("N5. 2024 だけ買った人に見えるのは 2024 の 2 本と教材だけ", "mathN24AAA1" in nj and "mathN24AAA2" in nj and "mathN25AAA" not in nj)
+    n6, n6b = post_form({"items": MK, "email": "n1@example.invalid"}), post_form({"items": OK_, "email": "n1@example.invalid"})
+    check("N6. 2024 を持つ人が 2025 を買うのは二重払いではない・2024 をもう一度は確認画面", n6.status_code == 303 and n6b.status_code != 303 and on in n6b.text, (n6.status_code, n6b.status_code))
+    lg = read("legal.html").split('id="tokusho-kakomon"', 1)[1].split("</section>", 1)[0]; ac = read("academy.html").split('id="kakomon-kyotsu"', 1)[1].split("</section>", 1)[0]; mt_ = read("materials.html")
+    mt_ = mt_.split("共通テスト 過去問 解説動画</h4>", 1)[1].split("</article>", 1)[0]
+    bare = {y: m["name"].replace("旧課程 ", "") for y, m in mod.KT_MATH_YEARS.items()}
+    miss = [(w, y) for w, x in (("legal", lg), ("academy", ac), ("materials", mt_)) for y, n in bare.items() if not re.search(re.escape(n) + r"[^。／]{0,30}" + f"{y}年度", re.sub(r"<[^>]+>", "", x))]
+    check("N7. 売っている数学の年度がすべて特商法・塾HP・教材ページに科目名つきで載っている・2024 は旧課程 60 分と書く・過ぎた 12月26日の予定が無い", not miss
+          and all("旧課程" in x and "60分" in x and "12月26日" not in x for x in (lg, ac, mt_)), miss)
+    conn = mod.db(); cc = conn.cursor(); cc.execute("DELETE FROM kt_purchases WHERE session_id = 'cs_live_n1'"); cc.execute("DELETE FROM course_videos WHERE course_key IN (?, ?)", (MK, OK_)); conn.commit(); conn.close()
+
     # ---- H. 画面と表記 ----
     app_js = read("payment/app.js")
     check("H1. 月謝アプリの Stripe 取込は過去問の決済を除外", "system === 'juku-payment-kakomon'" in app_js
@@ -546,7 +580,7 @@ def main():
     legal = read("legal.html")
     sec = legal.split('id="tokusho-kakomon"', 1)[1].split("</section>", 1)[0] if 'id="tokusho-kakomon"' in legal else ""
     check("H4. 特商法の表記の金額・視聴期限・配信日がサーバと同じ", sec and f"{mod.KT_PRICE_YEAR:,}円" in sec and f"{mod.KT_PRICE_SET6:,}円" in sec
-          and "2028年3月31日" in sec and "配信中" in sec and "2026年12月26日" in sec and "準備ができた年度から順に配信" in sec and mod.KT_VIEW_UNTIL == "2028-03-31"
+          and "2028年3月31日" in sec and "英語リーディングの 2024年度（直前セット）は配信中" in sec and "12月26日" not in sec and "準備ができた年度から順に配信" in sec and mod.KT_VIEW_UNTIL == "2028-03-31"
           and mod.KT_DELIVERY_1 == "2026-12-05" and mod.KT_DELIVERY_2 == "2026-12-26" and 'href="#tokusho-kakomon"' in legal)
 
     # ---- G. 署名付き webhook (本体 /api/stripe/webhook) ----

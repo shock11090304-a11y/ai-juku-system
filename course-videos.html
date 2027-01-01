@@ -276,7 +276,7 @@
           var ktMath = (me.kt || []).filter(function (w) { return /^kt-math2bc-/.test(w.key); }).length;   // 🧮 数学は PDF つき・買ってすぐ全部見られる (配信日のお知らせは無い)
           var ktHas = {}; (me.videos || []).forEach(function (v) { ktHas[v.course_key] = 1; });
           var ktWait = !ktMath || me.kt.some(function (w) { return !ktHas[w.key]; });   // 数学を持つ人は、待つ年度があるときだけ「配信した日の朝に…」
-          $('ktNote').textContent = (ktMath === me.kt.length ? '共通テスト過去問の解説動画は、1本目（必答）、2本目（選択）の順に並びます。'
+          $('ktNote').textContent = (ktMath === me.kt.length ? '共通テスト過去問の解説動画は、年度ごとに1本目（必答）、2本目（選択）の順に並びます。'
               : '共通テスト過去問の解説動画は、年度ごとに大問の順で並びます（上から第1問）。')
             + (ktWait ? '配信した日の朝にメールでお知らせします。' : '')
             + (ktMath ? '数学は各動画の「📄 教材（PDF）」から、問題編・解答解説編の PDF を開けます。' : '') + '視聴は ' + fmtDateJpY(me.kt_view_until) + ' までです。';
