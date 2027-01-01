@@ -550,6 +550,10 @@ def main():
     check("N2. 2025 だけそろっているとき: 2024 と、2つ一緒は売らない (どの年度が準備中かを書く)・2025 は買える", [x.status_code for x in n2] == [503, 503, 303] and len(fake.created) == n_before + 1
           and all(on in x.text and "数学ⅡBC 2025年度" not in x.text for x in n2[:2]), [x.status_code for x in n2])
     put(OK_, "mathN24AAA")
+    conn = mod.db(); conn.cursor().execute("UPDATE course_videos SET is_published = 0 WHERE youtube_id = 'mathN24AAA2'"); conn.commit(); conn.close()
+    n2b = post_form({"items": OK_, "email": "n@example.invalid"})
+    check("N2b. 2024 は 1 本だけの登録では売らない (2 本そろってから)", n2b.status_code == 503 and on in n2b.text, n2b.status_code)
+    conn = mod.db(); conn.cursor().execute("UPDATE course_videos SET is_published = 1 WHERE youtube_id = 'mathN24AAA2'"); conn.commit(); conn.close()
     n3 = post_form({"items": f"{MK},{OK_}", "email": "n@example.invalid"}); li = fake.created[-1]
     check("N3. 2 年度を一緒に買うと 1,560 円・明細 2 行に年度と科目名", n3.status_code == 303 and li["metadata"]["total"] == "1560" and [x["price_data"]["unit_amount"] for x in li["line_items"]] == [780, 780]
           and [x["price_data"]["product_data"]["name"] for x in li["line_items"]] == ["共通テスト過去問 解説動画 数学ⅡBC 2025年度（1年分）", "共通テスト過去問 解説動画 " + on], li)

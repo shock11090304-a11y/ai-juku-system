@@ -279,7 +279,7 @@
           $('ktNote').textContent = (ktMath === me.kt.length ? '共通テスト過去問の解説動画は、年度ごとに1本目（必答）、2本目（選択）の順に並びます。'
               : '共通テスト過去問の解説動画は、年度ごとに大問の順で並びます（上から第1問）。')
             + (ktWait ? '配信した日の朝にメールでお知らせします。' : '')
-            + (ktMath ? '数学は各動画の「📄 教材（PDF）」から、問題編・解答解説編の PDF を開けます。' : '') + '視聴は ' + fmtDateJpY(me.kt_view_until) + ' までです。';
+            + (ktMath ? (ktMath === me.kt.length ? '' : '数学は1本目（必答）、2本目（選択）の順です。') + '数学は各動画の「📄 教材（PDF）」から、問題編・解答解説編の PDF を開けます。' : '') + '視聴は ' + fmtDateJpY(me.kt_view_until) + ' までです。';
         }
         $('kkNote').hidden = !(me.kk || []).length;
         if ((me.kk || []).length) {
